@@ -36,7 +36,7 @@
 ## 使用方法
 
 1. 安装支持 Modern API 102+ 的 LSPosed 框架
-2. 安装本模块 `app-release.apk`
+2. 安装本模块 `FanqiePure-v1.0.0.apk`
 3. 在 LSPosed 中启用「番茄净化」，确认作用域已勾选 `com.dragon.read`
 4. 打开「番茄净化」设置页按需调整开关，强停并重新打开番茄小说生效
 

@@ -121,7 +121,7 @@ jobs:
           echo "lspTag=${versionCode}-${versionName}" >> "$GITHUB_OUTPUT"
           echo "versionName=${versionName}" >> "$GITHUB_OUTPUT"
           cp app/build/outputs/apk/release/app-release.apk "FanqiePure-v${versionName}.apk"
-          sha256sum app/build/outputs/apk/release/app-release.apk "FanqiePure-v${versionName}.apk" > SHA256SUMS.txt
+          sha256sum "FanqiePure-v${versionName}.apk" > SHA256SUMS.txt
 
       - name: Prepare release notes
         run: |
@@ -153,11 +153,10 @@ jobs:
           repo=${{ github.repository }}
 
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-            gh release upload "$tag" app/build/outputs/apk/release/app-release.apk "FanqiePure-v${ver}.apk" SHA256SUMS.txt --repo "$repo" --clobber
+            gh release upload "$tag" "FanqiePure-v${ver}.apk" SHA256SUMS.txt --repo "$repo" --clobber
             gh release edit "$tag" --repo "$repo" --title "番茄净化 v${ver}" --notes-file RELEASE_NOTES.md
           else
             gh release create "$tag" \
-              app/build/outputs/apk/release/app-release.apk \
               "FanqiePure-v${ver}.apk" \
               SHA256SUMS.txt \
               --repo "$repo" \
