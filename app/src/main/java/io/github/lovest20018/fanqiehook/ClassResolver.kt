@@ -1,4 +1,4 @@
-package dev.operit.fanqiehook
+package io.github.lovest20018.fanqiehook
 
 import android.os.Build
 import org.luckypray.dexkit.DexKitBridge
@@ -220,6 +220,86 @@ class ClassResolver(
             hit?.apply { isAccessible = true }
         } catch (t: Throwable) {
             log.warn("method scan failed: $className#$methodName (${t.javaClass.simpleName})")
+            null
+        }
+    }
+
+    /**
+     * Find a unique declared method on [className] by exact parameter types and return type,
+     * independent of the method's obfuscated name (e.g. `PrivilegeManager#b(VipCommonSubType)`
+     * renaming to `c(VipCommonSubType)` in 7.4.9.32, or `IBookMallAdMgr` impl's
+     * `d(CellViewData) -> BookMallAdBannerModel`).
+     *
+     * Refuses to guess if more than one non-synthetic method matches.
+     */
+    fun findMethodBySignature(
+        className: String,
+        returnTypeName: String,
+        vararg parameterTypeNames: String
+    ): Method? {
+        val owner = findClass(className) ?: return null
+        val params = parameterTypeNames.map { name ->
+            resolveType(name) ?: run {
+                log.warn("signature scan aborted on $className: param type '$name' not found")
+                return null
+            }
+        }.toTypedArray()
+        return try {
+            val cands = owner.declaredMethods.filter { m ->
+                !m.isSynthetic &&
+                    matchesReturnType(m.returnType, returnTypeName) &&
+                    m.parameterTypes.contentEquals(params)
+            }
+            if (cands.size > 1) {
+                log.warn(
+                    "signature scan on $className(${params.joinToString(",") { it.simpleName }})->$returnTypeName: " +
+                        "${cands.size} candidates (${cands.map { it.name }.sorted()}), refusing to guess"
+                )
+                return null
+            }
+            val hit = cands.firstOrNull()
+            if (hit == null) {
+                log.warn(
+                    "signature scan found no method on $className" +
+                        "(${params.joinToString(",") { it.simpleName }})->$returnTypeName"
+                )
+            }
+            hit?.apply { isAccessible = true }
+        } catch (t: Throwable) {
+            log.warn("signature scan failed on $className (${t.javaClass.simpleName})")
+            null
+        }
+    }
+
+    /**
+     * Find a unique declared method on [className] by return type and parameter count,
+     * ignoring obfuscated method name and obfuscated parameter types (e.g.
+     * `BannerAdRequestStrategy#a(ni.b)Z`). Refuses to guess when multiple methods match.
+     */
+    fun findUniqueMethodByArityAndReturn(
+        className: String,
+        arity: Int,
+        returnTypeName: String,
+        methodName: String? = null
+    ): Method? {
+        val owner = findClass(className) ?: return null
+        return try {
+            val cands = owner.declaredMethods.filter { m ->
+                !m.isSynthetic &&
+                    (methodName == null || m.name == methodName) &&
+                    m.parameterCount == arity &&
+                    matchesReturnType(m.returnType, returnTypeName)
+            }
+            if (cands.size != 1) {
+                log.warn(
+                    "arity scan on $className#${methodName ?: "*"}/$arity->$returnTypeName: " +
+                        "${cands.size} candidates (${cands.map { it.name }.sorted()}), skipping"
+                )
+                return null
+            }
+            cands.first().apply { isAccessible = true }
+        } catch (t: Throwable) {
+            log.warn("arity scan failed on $className (${t.javaClass.simpleName})")
             null
         }
     }
@@ -481,6 +561,38 @@ class ClassResolver(
             hits.mapNotNull { runCatching { it.getInstance(classLoader) }.getOrNull() }
         } catch (t: Throwable) {
             log.warn("DexKit findClass implementing $interfaceName failed: ${t.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Find classes that declare a non-constructor method with the exact given single parameter
+     * type and return type. Used when both the owner class and its interface are obfuscated and
+     * renamed on every release (e.g. `SeriesGuideFloatingView` manager: `a34.o` -> `e44.o` -> `y64.o`),
+     * while the parameter type itself is a stable business class.
+     */
+    fun findClassesWithSingleParamMethod(
+        paramTypeName: String,
+        returnTypeName: String = "void"
+    ): List<Class<*>> {
+        val b = bridge() ?: return emptyList()
+        return try {
+            val hits = b.findMethod {
+                matcher {
+                    returnType(returnTypeName)
+                    paramTypes(paramTypeName)
+                }
+            }
+            hits.asSequence()
+                .filter { !it.isConstructor && !java.lang.reflect.Modifier.isStatic(it.modifiers) }
+                .mapNotNull { runCatching { it.declaredClass?.getInstance(classLoader) }.getOrNull() }
+                .distinct()
+                .toList()
+        } catch (t: Throwable) {
+            log.warn(
+                "DexKit findClassesWithSingleParamMethod($paramTypeName)->$returnTypeName failed: " +
+                    "${t.javaClass.simpleName}: ${t.message}"
+            )
             emptyList()
         }
     }

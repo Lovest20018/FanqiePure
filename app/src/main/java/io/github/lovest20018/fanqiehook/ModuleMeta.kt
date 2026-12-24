@@ -1,4 +1,4 @@
-package dev.operit.fanqiehook
+package io.github.lovest20018.fanqiehook
 
 import java.util.zip.ZipFile
 

@@ -20,6 +20,25 @@ CI 的发布任务**只由 push 到 main 触发**（`.github/workflows/sync-xpos
 发出去的，用户直接收到了带无效功能的版本。宁可在 debug 上多待几天，也不要发一个
 自己没验过的版本。
 
+## 1.0.0
+v1.0.0 - 独立包名重构 + 原生设置页与 Logo + 适配番茄 7.4.9.32 + 非阅读区深度净化
+- **独立维护标识（不与上游冲突）**：
+  - 包名迁至 `io.github.lovest20018.fanqiehook`，模块名改为「番茄净化」，与上游 `dev.operit.fanqiehook` 完全隔离，可并存且可独立接入 Xposed 模块仓库
+  - 移除红果免费短剧作用域与相关代码，专注番茄小说 `com.dragon.read`
+- **新增独立 Logo 与原生设置页**：
+  - 绘制自适应矢量图标（番茄红渐变盾牌书页图标）与全密度 PNG 图标
+  - 基于 libxposed API 102 原生 `XposedService.getRemotePreferences()` 实现设置页，支持实时显示 LSPosed 激活状态、检测已安装番茄版本、明暗主题自适应、一键跳转番茄强停页、恢复默认设置与一键隐藏桌面图标
+- **适配番茄小说 7.4.9.32（versionCode 74932）并修复漂移 hook**：
+  - 修复 `PrivilegeManager` 子类型判定（`b` → `c(VipCommonSubType)`，改为稳定参数签名定位）
+  - 替换失效的 `v93.d` 阅读器短剧推广横幅为 `NsAdDependImpl` / `ReaderNaturalFlowBannerRequestManager` 稳定闸门
+  - 短剧导流管理器（`nr4.q0` / `y64.o`）改为按稳定参数 `SeriesGuideFloatingView` 反查，零硬编码混淆名
+  - 修复网络审计移除 `m44.a` 与抽象接口 `INetworkApi`
+- **补全全链路去广告 + 新增非阅读区深度净化（全部接入设置页开关）**：
+  - 补齐 `PrivilegeManager` 全套免广特权 + `IKmpPrivilegeManager` KMP 会员层
+  - 拦截 KMP ScreenAd（书城全屏/插屏广告）、`PopProxy` 分类弹窗与横幅、书城 Banner 占位、`FeedDrawAdManager`、阅读器 Banner/动态流/文内触碰/中插/本地书/离线假广告/免广弹窗、短剧完播贴片、听书深层闸门与漫画广告
+  - 新增底部导航栏精简（基于 `BottomTabBarItemType` 枚举动态隐藏商城/福利/短剧/社区/分类）
+  - 新增版本更新弹窗拦截（`UpdateManager`）、系统引导与福利横幅屏蔽、书架顶部 Banner 与下方推荐流关闭、书城悬浮挂件/浮球隐藏、「我的」页推广板块与推荐流净化、搜索页 AI 与 VIP 推广卡片净化、阅读器金币进度条隐藏
+
 ## 0.9.3
 v0.9.3 - 74532 适配 + 修复「摘要谎报」+ 激励链观测 + Java 层反检测
 - **适配番茄小说 7.4.5.32（versionCode 74532）并真机验证**：`install summary` 为

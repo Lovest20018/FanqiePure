@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Tomato calyx / leaf accent at top -->
+    <path
+        android:fillColor="#FF52D17A"
+        android:pathData="M54,23 C54,23 47,26 42,25 C46,29 50,31 54,30 C58,31 62,29 66,25 C61,26 54,23 54,23 Z" />
+    <path
+        android:fillColor="#FF2FB65C"
+        android:pathData="M54,20 C52.8,20 52,21.5 52.5,24.5 L55.5,24.5 C56,21.5 55.2,20 54,20 Z" />
+
+    <!-- Clean Shield + Open Book silhouette -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,32 L76,40 C77.5,40.5 78.5,42 78.5,43.6 L78.5,58.5 C78.5,71.2 68.5,80.6 55.4,85.2 C54.5,85.5 53.5,85.5 52.6,85.2 C39.5,80.6 29.5,71.2 29.5,58.5 L29.5,43.6 C29.5,42 30.5,40.5 32,40 L54,32 Z" />
+
+    <!-- Inner book pages cutout in warm crimson -->
+    <path
+        android:fillColor="#FFE63946"
+        android:pathData="M37.5,48.5 C42.5,47.2 48.2,48.2 52.2,51.2 L52.2,69.5 C48.2,66.8 42.8,66 37.5,67.2 Z" />
+    <path
+        android:fillColor="#FFE63946"
+        android:pathData="M70.5,48.5 C65.5,47.2 59.8,48.2 55.8,51.2 L55.8,69.5 C59.8,66.8 65.2,66 70.5,67.2 Z" />
+
+    <!-- Crisp pure checkmark badge over center -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45.5,58.5 L51.5,64.5 L63.5,52.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.2" />
+</vector>

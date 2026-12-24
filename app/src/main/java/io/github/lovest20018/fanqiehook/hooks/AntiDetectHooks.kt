@@ -1,9 +1,10 @@
-package dev.operit.fanqiehook.hooks
+package io.github.lovest20018.fanqiehook.hooks
 
-import dev.operit.fanqiehook.ClassResolver
-import dev.operit.fanqiehook.Flags
-import dev.operit.fanqiehook.HookManager
-import dev.operit.fanqiehook.ModuleLog
+import io.github.lovest20018.fanqiehook.ClassResolver
+import io.github.lovest20018.fanqiehook.Flags
+import io.github.lovest20018.fanqiehook.HookManager
+import io.github.lovest20018.fanqiehook.ModuleConfig
+import io.github.lovest20018.fanqiehook.ModuleLog
 import java.io.File
 import java.lang.reflect.Method
 
@@ -32,14 +33,16 @@ class AntiDetectHooks(
 
     private val sensitive = listOf(
         "lsposed", "xposed", "edxposed", "magisk", "kernelsu", "kernelsu-next", "apatch",
-        "frida", "riru", "zygisk", "dev.operit.fanqiehook"
+        "frida", "riru", "zygisk", "io.github.lovest20018.fanqiehook", "dev.operit.fanqiehook"
     )
 
     private val execHits = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     fun installAll() {
-        if (flags.enabled("n9.hidePackages")) installPackageFilters()
-        if (flags.enabled("n9.logExec") || flags.enabled("n9.blockExec")) installExecObserver()
+        if (flags.enabled(ModuleConfig.ADV_HIDE_PACKAGES)) installPackageFilters()
+        if (flags.enabled(ModuleConfig.ADV_LOG_EXEC) || flags.enabled(ModuleConfig.ADV_BLOCK_EXEC)) {
+            installExecObserver()
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -98,7 +101,7 @@ class AntiDetectHooks(
                     if (n <= 3 || n % 50 == 0) {
                         log.warn("detect: exec(${cmd.take(120)}) caller=${callerFrames()} n=$n")
                     }
-                    if (flags.enabled("n9.blockExec")) {
+                    if (flags.enabled(ModuleConfig.ADV_BLOCK_EXEC)) {
                         log.info("detect: blocked exec(${cmd.take(80)})")
                         // 换成一条必然成功但无信息量的命令，保持 Process 契约不破
                         val echo = arrayOf("echo", "ok")
@@ -146,7 +149,7 @@ class AntiDetectHooks(
         val st = Throwable().stackTrace
         return st.asSequence()
             .drop(2)
-            .filterNot { it.className.startsWith("dev.operit.fanqiehook") || it.className.contains("Xposed") }
+            .filterNot { it.className.startsWith("io.github.lovest20018.fanqiehook") || it.className.contains("Xposed") }
             .take(6)
             .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
     }

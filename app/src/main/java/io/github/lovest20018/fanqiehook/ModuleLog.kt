@@ -1,4 +1,4 @@
-package dev.operit.fanqiehook
+package io.github.lovest20018.fanqiehook
 
 import android.util.Log
 import io.github.libxposed.api.XposedModule

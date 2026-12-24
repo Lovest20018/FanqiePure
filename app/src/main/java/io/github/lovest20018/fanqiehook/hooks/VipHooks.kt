@@ -1,44 +1,35 @@
-package dev.operit.fanqiehook.hooks
+package io.github.lovest20018.fanqiehook.hooks
 
-import dev.operit.fanqiehook.ClassResolver
-import dev.operit.fanqiehook.HookManager
+import io.github.lovest20018.fanqiehook.ClassResolver
+import io.github.lovest20018.fanqiehook.Flags
+import io.github.lovest20018.fanqiehook.HookManager
+import io.github.lovest20018.fanqiehook.ModuleConfig
 
-/**
- * 会员（VIP）判定放行。
- *
- * ## 为什么挂在这里
- *
- * 番茄的会员判定只有一个收敛点：`PrivilegeManager`（`com.dragon.read.component.biz.impl
- * .privilege.PrivilegeManager`）。全进程里有 **65 处** `invoke-interface` 打在
- * `IPrivilegeManager.isVip()` 上（我的页、阅读器免下载、广告 SDK、书城各 holder……），
- * 最终都落到 `PrivilegeManager.isVip()`；而 `NsVipImpl` 里面那批 `isVip(subType)` /
- * `canReadPaidBook` / `has*Privilege` 只是对它的包装。
- *
- * 所以只要把 `isVip()` 与它的几个包装点按下，**所有走客户端的会员判定**就都放行了，
- * 不需要去追那 65 个调用点。
- *
- * ## 边界（写清楚，免得被当成"破解成功"）
- *
- * 客户端只能改「我是不是会员」这个本地判断：
- *
- *   - 会员标识、免广告、下载、听书、离线、自动翻页这些**客户端闸门**会放行；
- *   - **VIP 章节正文仍然由服务端按账号下发**。服务端不认这个账号的会员，正文接口该锁还是锁，
- *     界面上会出现"已解锁但内容拉不到"的空态 —— 这是服务端权威，不是 hook 没生效。
- *
- * ## 为什么每条都 deoptimize
- *
- * 这批 getter 全是高频小方法，ART 会把它们内联进调用方；内联出去的副本不经过 hook，
- * 表现就是"大部分时候生效、偶尔失效且日志里一片安静"。v0.8.8 的「偶发漏广告」就是
- * 这一条踩出来的，所以这里一律 `deoptimize = true`。
- */
 class VipHooks(
     private val hooks: HookManager,
-    private val resolver: ClassResolver
+    private val resolver: ClassResolver,
+    private val flags: Flags,
 ) {
 
     fun installAll() {
-        installPrivilegeManagerHooks()
-        installNsVipImplHooks()
+        val unlockVip = flags.enabled(ModuleConfig.VIP_CLIENT_UNLOCK)
+        val hideEntrance = flags.enabled(ModuleConfig.VIP_HIDE_ENTRANCE)
+        if (unlockVip) {
+            installPrivilegeManagerHooks()
+            installKmpPrivilegeManagerHooks()
+            installNsVipImplHooks()
+        }
+        if (hideEntrance) {
+            // 章末付费 VIP 引导入口
+            hooks.replaceBooleanFalse(
+                id = "vip:hidePayVipInChapterEnd",
+                method = resolver.findMethod(
+                    "com.dragon.read.component.biz.impl.privilege.PrivilegeManager",
+                    "showPayVipEntranceInChapterEnd"
+                ),
+                deoptimize = true
+            )
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -64,10 +55,39 @@ class VipHooks(
         )
 
         // 按子类型（Default / 听书 / 短剧…）判断会员：NsVipImpl.isVip(subType) 直接转调这里。
-        // 参数类型是混淆过的（VipCommonSubType），按名字 + 返回类型定位。
+        // 方法名随版本漂移（7.4.3.32 为 `b(VipCommonSubType)`，7.4.9.32 漂到 `c(VipCommonSubType)`，
+        // 原 `b` 变成无参方法），因此按稳定参数类型 `VipCommonSubType` + 返回 boolean 定位。
         hooks.replaceBooleanTrue(
             id = "vip:isVipBySubType",
-            method = resolver.findMethodIgnoringParams(pm, "b", returnTypeName = "boolean"),
+            method = resolver.findMethodBySignature(
+                pm,
+                returnTypeName = "boolean",
+                "com.dragon.read.rpc.model.VipCommonSubType"
+            ) ?: resolver.findMethodIgnoringParams(pm, "b", returnTypeName = "boolean"),
+            deoptimize = true
+        )
+
+        // 免广告特权簇（7.4.9.32 DEX 核验：hasNoAdFollAllScene 被广告模块调用 34 处，
+        // hasNoAdForShortSeries 21 处，isNoAd 10 处，覆盖动态插入流广告、完播贴片、
+        // 段内触碰广告、漫画/中插广告、短剧 SDK 广告与品牌 TopView）。
+        listOf(
+            "hasNoAdPrivilege",
+            "hasNoAdFollAllScene",
+            "hasNoAdForShortSeries",
+            "hasNoAdReadConsumptionPrivilege",
+            "isForeverNoAd",
+            "adVipAvailable",
+        ).forEach { name ->
+            hooks.replaceBooleanTrue(
+                id = "vip:$name",
+                method = resolver.findMethod(pm, name),
+                deoptimize = true
+            )
+        }
+
+        hooks.replaceBooleanTrue(
+            id = "vip:isNoAd",
+            method = resolver.findMethod(pm, "isNoAd", "String"),
             deoptimize = true
         )
 
@@ -107,6 +127,44 @@ class VipHooks(
             method = resolver.findMethod(pm, "gotLocalOfflineReadPrivilege", "String"),
             deoptimize = true
         )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 1b. KMP PrivilegeManager（7.4.9.32 新增的 KMP 会员/免广判定层）
+    //
+    //   PrivilegeManager#b()/#c(VipCommonSubType) 与 KMP 页面（KMP 漫画/听书/阅读器）
+    //   在 isKmpEnabled() 为真时会直接查询 IKmpPrivilegeManager 实现类（7.4.9.32 为
+    //   com.dragon.read.kmp.vip.impl.privilege.v）。按接口动态定位，避免随版本改名失效。
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun installKmpPrivilegeManagerHooks() {
+        val iface = "com.dragon.read.component.biz.api.kmp.vip.IKmpPrivilegeManager"
+        val impls = resolver.findClassImplementingInterface(iface)
+        for (cls in impls) {
+            listOf(
+                "isVip",
+                "isAnyVip",
+                "hasNoAdPrivilege",
+                "hasNoAdFollAllScene",
+                "hasReadPaidBookPrivilege",
+            ).forEach { name ->
+                hooks.replaceBooleanTrue(
+                    id = "vip:kmp:$name",
+                    method = resolver.findMethod(cls.name, name),
+                    deoptimize = true,
+                    knownMissingOnMiss = true,
+                )
+            }
+            // 按 subType int 判定会员（7.4.9.32 为 De(int)Z），按唯一 (int)Z 签名定位。
+            val subTypeMethod = resolver.findMethodBySignature(cls.name, "boolean", "int")
+            if (subTypeMethod != null) {
+                hooks.replaceBooleanTrue(
+                    id = "vip:kmp:isVipBySubType",
+                    method = subTypeMethod,
+                    deoptimize = true,
+                )
+            }
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────

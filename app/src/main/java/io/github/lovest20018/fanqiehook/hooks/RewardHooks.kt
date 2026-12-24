@@ -1,9 +1,10 @@
-package dev.operit.fanqiehook.hooks
+package io.github.lovest20018.fanqiehook.hooks
 
-import dev.operit.fanqiehook.ClassResolver
-import dev.operit.fanqiehook.Flags
-import dev.operit.fanqiehook.HookManager
-import dev.operit.fanqiehook.ModuleLog
+import io.github.lovest20018.fanqiehook.ClassResolver
+import io.github.lovest20018.fanqiehook.Flags
+import io.github.lovest20018.fanqiehook.HookManager
+import io.github.lovest20018.fanqiehook.ModuleConfig
+import io.github.lovest20018.fanqiehook.ModuleLog
 import java.io.File
 import java.lang.reflect.Method
 import org.json.JSONObject
@@ -46,7 +47,7 @@ class RewardHooks(
     }
 
     fun installAll() {
-        if (!flags.enabled("n8.rewardTrace")) return
+        if (!flags.enabled(ModuleConfig.ADV_REWARD_TRACE)) return
         installGetReward()
         installRewardCallback()
         installLuckyCatDispatch()

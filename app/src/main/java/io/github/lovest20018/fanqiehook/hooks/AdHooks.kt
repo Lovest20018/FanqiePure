@@ -1,69 +1,70 @@
-package dev.operit.fanqiehook.hooks
+package io.github.lovest20018.fanqiehook.hooks
 
-import dev.operit.fanqiehook.ClassResolver
-import dev.operit.fanqiehook.HookManager
-import dev.operit.fanqiehook.ModuleLog
+import io.github.lovest20018.fanqiehook.ClassResolver
+import io.github.lovest20018.fanqiehook.Flags
+import io.github.lovest20018.fanqiehook.HookManager
+import io.github.lovest20018.fanqiehook.ModuleConfig
+import io.github.lovest20018.fanqiehook.ModuleLog
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * All ad-related hooks for `com.dragon.read` versionCodes 73532 (v7.3.5.32) through 74332 (v7.4.3.32).
- *
- * Audit status (DEX-level; re-run the whole target audit for every supported versionCode):
- *
- *   | versionCode | host                 | class/method targets                            | invoke sites |
- *   |-------------|----------------------|-------------------------------------------------|--------------|
- *   | 73532       | 番茄 com.dragon.read | 25/26 (only Hongguo-only HongguoBannerServiceImpl absent) | baseline |
- *   | 73732       | 番茄 com.dragon.read | 25/26 (same Hongguo-only miss)                  | identical to 73532 |
- *   | 73732       | 红果 com.phoenix.read| 26/26                                           | n/a |
- *
- * No hook target moved between 73532 and 73732, so one implementation covers both. What did drift:
- *   - `SeriesPauseAdImpl.canShowPauseAd`'s obfuscated parameter (`so4.h` on Fanqie 73532 →
- *     `vq4.i` on Fanqie 73732) — handled by [ClassResolver.findMethodIgnoringParams].
- *   - The DexKit-resolved `NsAdConfigManagerApi` impl class (`fe3.a` → `lf3.a` on Fanqie,
- *     `yb3.a` on Hongguo) — handled by resolving through the interface.
- *   - One `video_reader_ad` string-literal reference disappeared in 73732; the position itself
- *     is still present and still filtered.
- *
- * Position-string policy:
- *   The string parameter to [BLOCKED_POSITIONS] is matched against `String position` arguments
- *   taken at runtime. Whitelist user-initiated reward/coin flows so they remain functional.
- */
 class AdHooks(
     private val hooks: HookManager,
     private val resolver: ClassResolver,
     private val log: ModuleLog,
-    /**
-     * 宿主包名。供 [HongguoViewHooks] 做宿主门控：那组 hook 的 view id 证据只来自
-     * 红果的资源表，番茄上同名混淆 id 可能指向完全不同的 view，必须跳过。
-     */
-    private val hostPackage: String = ""
+    private val flags: Flags,
 ) {
 
     /** Per implementation/position hit counters used to keep the hot-path logs bounded. */
     private val positionLogCounts = ConcurrentHashMap<String, Int>()
 
-    /**
-     * Convenience bundle: install every category. Each `installXxx` is internally try/caught;
-     * one failure never short-circuits another.
-     */
     fun installAll() {
-        installReaderHooks()
-        installTopViewHooks()
-        installSeriesPauseHooks()
-        installPositionFilter()
-        installVipEntranceHooks()
-        installReaderAdManagerHooks()
-        installInspireAdHooks()
-        installAudioAdHooks()
-        installExperimentalSplashHook()
-        installShortSeriesAdHooks()
-        installReaderShortSeriesBannerHook()
-        installSeriesGuideHook()
-        installSplashAdHooks()
-        installFullScreenAdHooks()
-        installUiPurifyHooks()
-        HongguoViewHooks(hooks, resolver, log, hostPackage).installAll()
+        val splashOn = flags.enabled(ModuleConfig.AD_SPLASH_TOPVIEW)
+        val bookmallOn = flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)
+        val readerOn = flags.enabled(ModuleConfig.AD_READER)
+        val audioComicOn = flags.enabled(ModuleConfig.AD_AUDIO_COMIC)
+        val seriesOn = flags.enabled(ModuleConfig.AD_SHORT_SERIES)
+
+        if (readerOn) {
+            installReaderHooks()
+            installReaderAdManagerHooks()
+            installInspireAdHooks()
+        }
+        if (splashOn) {
+            installTopViewHooks()
+            installSplashAdHooks()
+            installExperimentalSplashHook()
+            installFullScreenDependGate()
+        }
+        if (bookmallOn) {
+            installActivityScreenAdManagers()
+        }
+        if (seriesOn) {
+            installSeriesPauseHooks()
+            installShortSeriesAdHooks()
+        }
+        if (audioComicOn) {
+            installAudioAdHooks()
+        }
+        if (splashOn || bookmallOn || readerOn || audioComicOn || seriesOn || flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL)) {
+            installPositionFilter()
+        }
+        if (flags.enabled(ModuleConfig.VIP_HIDE_ENTRANCE)) {
+            installVipEntranceHooks()
+        }
+        if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) {
+            installReaderShortSeriesBannerHook()
+            installSeriesGuideHook()
+        }
+
+        installExtendedAdHooks(
+            splashOn = splashOn,
+            bookmallOn = bookmallOn,
+            readerOn = readerOn,
+            audioComicOn = audioComicOn,
+            seriesOn = seriesOn,
+        )
+        installPopupAdInterceptor()
     }
 
 
@@ -87,8 +88,7 @@ class AdHooks(
     //   boolean 方法签名一一对应、两次调用点计数一致）。
     // ─────────────────────────────────────────────────────────────────────────
 
-    private fun installFullScreenAdHooks() {
-        // 依赖层闸门：命中时打一条日志，便于确认它确实是开屏路径上的公共判定点。
+    private fun installFullScreenDependGate() {
         hooks.install(
             id = "fullscreen-ad-depend-gate",
             method = resolver.findMethod(
@@ -102,7 +102,9 @@ class AdHooks(
                 false
             },
         )
+    }
 
+    private fun installActivityScreenAdManagers() {
         val iface = "com.dragon.read.ad.screen.IActivityScreenAdManager"
         val impls = resolver.findClassImplementingInterface(iface, "onScreenAdDialogShow")
         if (impls.isEmpty()) {
@@ -286,9 +288,8 @@ class AdHooks(
             deoptimize = true,
             shouldBlock = { args ->
                 val position = (args.getOrNull(0) as? String).orEmpty()
-                // 默认拦截被动广告与宿主新增位置；仅放行用户主动触发的激励/金币位。
-                // 发奖仍由宿主与服务端按原流程处理。
-                val reward = position in PRESERVED_POSITIONS
+                val blockRewardAll = flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL)
+                val reward = !blockRewardAll && position in PRESERVED_POSITIONS
                 val hit = positionLogCounts.merge("$className|$position", 1, Int::plus) ?: 1
                 val shouldLog = hit <= POSITION_LOG_FIRST || hit % POSITION_LOG_EVERY == 0
 
@@ -302,7 +303,11 @@ class AdHooks(
                     false
                 } else {
                     if (shouldLog) {
-                        val kind = if (position in BLOCKED_POSITIONS) "passive" else "unnamed"
+                        val kind = when {
+                            position in PRESERVED_POSITIONS -> "reward-blocked"
+                            position in BLOCKED_POSITIONS -> "passive"
+                            else -> "unnamed"
+                        }
                         log.info(
                             "blocked ad position=$position source=${args.getOrNull(1)} " +
                                 "kind=$kind via $className.checkAdAvailable (hit=$hit)"
@@ -311,51 +316,6 @@ class AdHooks(
                     true
                 }
             }
-        )
-    }
-
-    // 13. 界面净化（隐藏骚扰板块）
-    //
-    //   只隐藏"这个入口显不显示"的判断，不碰任何权益、会员、内容数据——与第 5 节的
-    //   VIP 入口隐藏同一性质，属于纯 UI 取舍。
-    //
-    //   搜索页的两个 AI 入口由 ssconfig 模板承载，模板字段是 public final，改不了；
-    //   但它们各自被 FanqieSearchActivity 上一个**无参 boolean 方法**读取，把那个方法
-    //   改成返回 false 就等于"这个入口不显示"：
-    //     模板字段 showFloatButton    ← FanqieSearchActivity#q1()Z   （73967）
-    //     模板字段 entryInBanner      ← FanqieSearchActivity#Y1()Z
-    //     模板字段 entryInSearchBox   ← FanqieSearchActivity#Z1()Z
-    //   三个方法名都是混淆名、会随版本换字母（和 ExperimentUtil 那次的坑一模一样），
-    //   所以一律走字段反查定位而不是硬编码方法名；命中不唯一时反查会返回 null 并打 WARN，
-    //   宁可少隐藏一个入口也不挂错方法。
-    //
-    //   静态核验（73967）：三个字段的读取者各自唯一——模板自身的 <init> 加上述一个方法；
-    //   按 declaredClass=FanqieSearchActivity 过滤后每个字段恰好一个命中。
-    // ─────────────────────────────────────────────────────────────────────────
-
-    private fun installUiPurifyHooks() {
-        val searchActivity = "com.dragon.read.component.biz.impl.FanqieSearchActivity"
-
-        // 搜索页 AI 悬浮球
-        hooks.replaceBooleanFalse(
-            id = "purify-search-ai-float-button",
-            deoptimize = true,
-            method = resolver.findNoArgBooleanGetterReadingField(searchActivity, "showFloatButton"),
-            knownMissingOnMiss = true,
-        )
-        // 搜索页 banner 里的 AI 入口
-        hooks.replaceBooleanFalse(
-            id = "purify-search-ai-banner-entry",
-            deoptimize = true,
-            method = resolver.findNoArgBooleanGetterReadingField(searchActivity, "entryInBanner"),
-            knownMissingOnMiss = true,
-        )
-        // 搜索框里的 AI 入口
-        hooks.replaceBooleanFalse(
-            id = "purify-search-ai-box-entry",
-            deoptimize = true,
-            method = resolver.findNoArgBooleanGetterReadingField(searchActivity, "entryInSearchBox"),
-            knownMissingOnMiss = true,
         )
     }
 
@@ -517,7 +477,7 @@ class AdHooks(
     // ─────────────────────────────────────────────────────────────────────────
 
     private fun installShortSeriesAdHooks() {
-        // 短剧 banner 广告（红果 / com.phoenix.read 侧）
+        // 短剧 banner 广告
         hooks.replaceBooleanFalse(
             id = "series-banner-enable",
             method = resolver.findMethod(
@@ -533,16 +493,6 @@ class AdHooks(
                 "com.dragon.read.ad.onestop.seriesbanner.config.SeriesBannerAdConfig",
                 "enableSdkSettings"
             ),
-        )
-        // 红果专属 banner 服务（番茄侧没有这个类，缺失属于正常，不计入「丢失」）
-        hooks.replaceBooleanFalse(
-            id = "hongguo-banner-join-revert",
-            deoptimize = true,
-            method = resolver.findMethod(
-                "com.dragon.read.ad.banner.impl.HongguoBannerServiceImpl",
-                "enableShortSeriesAdJoinRevert"
-            ),
-            knownMissingOnMiss = true,
         )
         // 短剧广告总开关 + 横屏插入广告开关
         //
@@ -579,33 +529,57 @@ class AdHooks(
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // 10a. Reader short-series promotion banner
+    // 10a. Reader short-series / natural-flow promotion banner
     //
-    //   The novel reader has a separate short-series recommendation banner path that
-    //   does not use the bookmall bottom-tab entry and can bypass the generic position
-    //   gate. Its provider wrapper is v93.d; r() is the concrete show animation:
-    //     v93.d#r() -> fade child view in -> callback.F(view)
-    //   No-op only this show entry. Reader content, the short-series tab, and direct
-    //   short-series pages remain untouched.
+    //   The legacy hardcoded `v93.d#r()` drifted out of existence after 7.4.3.32 (in 7.4.9.32
+    //   `v93.d` is an unrelated class). Use the stable, unobfuscated control gates verified in
+    //   7.4.9.32 DEX instead:
+    //     - NsAdDependImpl.enableReaderNaturalFlowBanner()Z -> false
+    //     - NsAdDependImpl.isReaderNaturalFlowBannerMoveToKmp()Z -> false
+    //     - ReaderNaturalFlowBannerRequestManager.requestReaderNaturalFlowBannerIfNeed(ReaderClient)V -> no-op
+    //     - ReaderNaturalFlowBannerMemoryManager.hasNaturalFlowBannerMemory()Z -> false
+    //     - NsAdImpl.hasNaturalFlowBannerMemory()Z -> false
+    //   Reader content, the bookmall short-series tab, and direct short-series pages remain untouched.
     // ─────────────────────────────────────────────────────────────────────────
 
     private fun installReaderShortSeriesBannerHook() {
-        // 74132: the show animation is `v93.d#r()`.
-        // 74332: R8 turned that class into a synthetic lambda — only `<init>` + `invoke(Object)`
-        // remain, and the whole show body (the one that logs "currentPosition = ", calls
-        // b->l(Z) / b->g(I) / ExperimentUtil.V(I)) moved inside `invoke`. Hooking it is the same
-        // suppression point under a different name, so fall back instead of losing the hook.
-        val target = resolver.findMethod("v93.d", "r")
-            ?: resolver.findClass("v93.d")?.declaredMethods?.firstOrNull { m ->
-                m.name == "invoke" && m.parameterCount == 1
-            }?.apply { isAccessible = true }
+        val nsAdDepend = "com.dragon.read.component.NsAdDependImpl"
+        val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
 
-        hooks.install(
-            id = "reader-short-series-banner-show",
-            requireVoid = true,
-            method = target,
+        hooks.replaceBooleanFalse(
+            id = "reader-natural-flow-banner-enable",
+            method = resolver.findMethod(nsAdDepend, "enableReaderNaturalFlowBanner"),
             deoptimize = true,
-            body = { /* no-op: suppress the reader-only short-series promotion banner */ },
+        )
+        hooks.replaceBooleanFalse(
+            id = "reader-natural-flow-banner-kmp",
+            method = resolver.findMethod(nsAdDepend, "isReaderNaturalFlowBannerMoveToKmp"),
+            deoptimize = true,
+            knownMissingOnMiss = true,
+        )
+        hooks.install(
+            id = "reader-natural-flow-banner-request",
+            requireVoid = true,
+            method = resolver.findMethod(
+                "com.dragon.read.ad.banner.manager.ReaderNaturalFlowBannerRequestManager",
+                "requestReaderNaturalFlowBannerIfNeed",
+                "com.dragon.reader.lib.ReaderClient"
+            ),
+            deoptimize = true,
+            body = { /* no-op: do not request reader short-series / natural-flow promotion banners */ },
+        )
+        hooks.replaceBooleanFalse(
+            id = "reader-natural-flow-banner-memory",
+            method = resolver.findMethod(
+                "com.dragon.read.ad.banner.manager.ReaderNaturalFlowBannerMemoryManager",
+                "hasNaturalFlowBannerMemory"
+            ),
+            deoptimize = true,
+        )
+        hooks.replaceBooleanFalse(
+            id = "reader-natural-flow-banner-nsad-memory",
+            method = resolver.findMethod(nsAd, "hasNaturalFlowBannerMemory"),
+            deoptimize = true,
         )
     }
 
@@ -613,42 +587,43 @@ class AdHooks(
     // 10b. Novel-page short-series promotion guide
     //
     //   This is not an ad-slot decision and therefore bypasses checkAdAvailable().
-    //   Fanqie 7.4.1.32 shows it through the obfuscated SeriesGuideManager (a34.o):
-    //     SeriesLaunchGuideConfig.enable -> manager.f()Z -> Pop.series_guide_bottom_banner
-    //   The stable type used by the manager is SeriesGuideFloatingView, while the manager's
-    //   class/package and method names are obfuscated. Resolve the q0 implementation that owns
-    //   the one-argument SeriesGuideFloatingView callback, then force its static enable gate off.
-    //   This removes only the promotion guide; the short-series tab/content remains available.
+    //   The manager class and its interface change obfuscated names on every release
+    //   (74132: a34.o / ym4.q0; 74332: e44.o / bo4.q0; 74932: y64.o / nr4.q0),
+    //   so resolve directly by the stable parameter type `SeriesGuideFloatingView`
+    //   via DexKit without hardcoding any obfuscated interface name.
     // ─────────────────────────────────────────────────────────────────────────
 
     private fun installSeriesGuideHook() {
-        val guideView = resolver.findClass(
+        val guideViewName =
             "com.dragon.read.component.biz.impl.bookmall.videotab.guide.SeriesGuideFloatingView"
-        ) ?: run {
+        val guideView = resolver.findClass(guideViewName) ?: run {
             hooks.reportLoss("series-guide-promotion-enable", "SeriesGuideFloatingView not found")
             return
         }
 
-        // 管理器接口是混淆名，且每次版本漂移都会换包：
-        //   74132: ym4.q0    74332: bo4.q0（实现类 a34.o → e44.o）
-        // 所以不锁死接口名，按候选表逐个试；真正的定位条件仍是下面那条方法签名
-        // `h(SeriesGuideFloatingView)`，那是由稳定类型决定的，不随混淆漂移。
-        val manager = listOf("ym4.q0", "bo4.q0")
-            .flatMap { iface ->
-                runCatching {
-                    resolver.findClassImplementingInterface(iface, methodName = "onLoginFailed")
-                }.getOrDefault(emptyList())
-            }
+        // 先按稳定参数类型 `SeriesGuideFloatingView` 反查拥有 `(SeriesGuideFloatingView)V` 方法的类，
+        // 筛选出同时带静态无参 boolean 开关方法的管理器类（74132: a34.o, 74332: e44.o, 74932: y64.o）。
+        val manager = resolver.findClassesWithSingleParamMethod(guideViewName, "void")
             .firstOrNull { cls ->
-                cls.declaredMethods.any { method ->
-                    method.name == "h" &&
-                        method.parameterCount == 1 &&
-                        method.parameterTypes[0] == guideView
+                cls.declaredMethods.any { m ->
+                    m.parameterCount == 0 &&
+                        m.returnType == java.lang.Boolean.TYPE &&
+                        Modifier.isStatic(m.modifiers)
                 }
             }
+            ?: listOf("nr4.q0", "bo4.q0", "ym4.q0")
+                .flatMap { iface ->
+                    runCatching {
+                        resolver.findClassImplementingInterface(iface, methodName = "onLoginFailed")
+                    }.getOrDefault(emptyList())
+                }
+                .firstOrNull { cls ->
+                    cls.declaredMethods.any { method ->
+                        method.parameterCount == 1 &&
+                            method.parameterTypes[0] == guideView
+                    }
+                }
 
-        // 开关方法名在两版里都叫 f，但不再把它当硬条件：f 找不到时退化成
-        // 「该类上唯一的静态无参 boolean」，仍然只影响这一条引导位。
         val statics = manager?.declaredMethods
             ?.filter { method ->
                 method.parameterCount == 0 &&
@@ -752,6 +727,514 @@ class AdHooks(
         )
     }
 
+    // ─────────────────────────────────────────────────────────────────────────
+    // 14. 补全遗漏广告链路（7.4.9.32 DEX 审计补齐）
+    //
+    //   覆盖原模块未覆盖或宿主新增的广告入口：
+    //     - KMP ScreenAd（书城全屏/插屏广告，绕过旧 IActivityScreenAdManager）
+    //     - 品牌 TopView 展示入口 & 摇一摇开屏
+    //     - 阅读器底部 Banner、动态插入流广告、文内触碰广告、漫画/中插广告、
+    //       本地书广告、离线假广告、看广告免广弹窗与「立即免广」浮条、下载挽留广告弹窗
+    //     - 书城 Banner 广告占位（IBookMallAdMgr）与信息流推荐广告（FeedDrawAdManager）
+    //     - 短剧完播贴片广告（PlayEndPatchAdServiceImpl）与短剧 Banner 依赖闸门
+    //     - 听书广告深层闸门（AudioAdManager）与漫画广告依赖（NsComicAdDependImpl）
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun installExtendedAdHooks(
+        splashOn: Boolean,
+        bookmallOn: Boolean,
+        readerOn: Boolean,
+        audioComicOn: Boolean,
+        seriesOn: Boolean,
+    ) {
+        val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
+        val nsAdDepend = "com.dragon.read.component.NsAdDependImpl"
+        val expUtil = "com.dragon.read.reader.ad.experiment.ExperimentUtil"
+
+        // ── 14a. KMP ScreenAd（新插屏/书城全屏广告）─────────────────────────
+        if (bookmallOn) {
+            hooks.replaceBooleanFalse(
+                id = "kmp-screen-ad-enabled",
+                method = resolver.findMethod(nsAd, "isScreenAdKmpEnabled"),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.install(
+                id = "kmp-screen-ad-register-handler",
+                requireVoid = true,
+                method = resolver.findMethod(nsAd, "registerScreenAdResourceHandler"),
+                deoptimize = true,
+                body = { /* no-op: do not register KMP screen ad handler */ },
+            )
+            hooks.install(
+                id = "kmp-screen-ad-preload",
+                requireVoid = true,
+                method = resolver.findUniqueMethodByArityAndReturn(
+                    nsAd, arity = 1, returnTypeName = "void", methodName = "preloadScreenAdResources"
+                ),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+        }
+
+        // ── 14b. TopView 展示兜底 & 开屏摇一摇 ──────────────────────────────
+        if (splashOn) {
+            hooks.replaceBooleanFalse(
+                id = "brand-topview-show-main",
+                method = resolver.findMethod(
+                    nsAd, "showBrandTopViewIfNeed", "androidx.fragment.app.FragmentActivity", "boolean"
+                ),
+                deoptimize = true,
+            )
+            hooks.install(
+                id = "brand-topview-reader-origin",
+                requireVoid = true,
+                method = resolver.findMethod(
+                    nsAd,
+                    "tryAddBrandSplashOriginAdForReader",
+                    "String",
+                    "com.dragon.reader.lib.ReaderClient",
+                    "android.app.Activity"
+                ),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+            hooks.replaceBooleanFalse(
+                id = "splash-shake-disable",
+                method = resolver.findMethod(nsAd, "canOpenSplashShake"),
+                deoptimize = true,
+            )
+        }
+
+        // ── 14c. 阅读器 Banner / 免广弹窗 / 中插 / 动态流 / 离线假广告 / 本地书 ──
+        if (readerOn) {
+            hooks.replaceBooleanTrue(
+                id = "reader-suppress-banner",
+                method = resolver.findMethod(
+                    nsAd,
+                    "shouldSuppressReaderBanner",
+                    "com.dragon.reader.lib.parserlevel.model.page.IDragonPage",
+                    "com.dragon.reader.lib.parserlevel.model.page.IDragonPage"
+                ),
+                deoptimize = true,
+            )
+            hooks.install(
+                id = "reader-request-banner-noop",
+                requireVoid = true,
+                method = resolver.findMethod(
+                    nsAd,
+                    "requestBannerIfNeed",
+                    "String",
+                    "com.dragon.reader.lib.ReaderClient",
+                    "boolean"
+                ),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+            hooks.install(
+                id = "reader-banner-view-null",
+                method = resolver.findMethod(
+                    nsAd,
+                    "getReaderBannerView",
+                    "com.dragon.read.component.biz.interfaces.NsReaderActivity",
+                    "com.dragon.reader.lib.ReaderClient"
+                ),
+                deoptimize = true,
+                body = { null },
+            )
+            hooks.replaceBooleanFalse(
+                id = "banner-config-enable",
+                method = resolver.findMethod(
+                    "com.dragon.read.ad.banner.manager.BannerAdConfigUtil",
+                    "enableBanner"
+                ),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "banner-config-can-request",
+                method = resolver.findMethod(
+                    "com.dragon.read.ad.banner.manager.BannerAdConfigUtil",
+                    "canRequestBanner"
+                ),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "banner-tomato-request-strategy",
+                method = resolver.findUniqueMethodByArityAndReturn(
+                    "com.bytedance.tomato.reader_banner.strategy.BannerAdRequestStrategy",
+                    arity = 1,
+                    returnTypeName = "boolean"
+                ),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "banner-tomato-show-strategy",
+                method = resolver.findUniqueMethodByArityAndReturn(
+                    "com.bytedance.tomato.reader_banner.strategy.BannerAdShowStrategy",
+                    arity = 1,
+                    returnTypeName = "boolean"
+                ),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.install(
+                id = "reader-inspire-noads-dialog-noop",
+                requireVoid = true,
+                method = resolver.findMethod(
+                    nsAd,
+                    "tryShow",
+                    "com.dragon.read.component.biz.interfaces.NsReaderActivity",
+                    "com.dragon.reader.lib.parserlevel.model.page.IDragonPage"
+                ),
+                deoptimize = true,
+                body = { /* no-op: suppress InspireNoAdsDialog */ },
+            )
+            hooks.install(
+                id = "reader-flow-tips-noop",
+                requireVoid = true,
+                method = resolver.findMethod(
+                    nsAd,
+                    "tryStartReaderFlowTips",
+                    "com.dragon.read.component.biz.interfaces.NsReaderActivity"
+                ),
+                deoptimize = true,
+                body = { /* no-op: suppress '立即免广' flow tips */ },
+            )
+            hooks.replaceBooleanFalse(
+                id = "download-ad-dialog",
+                method = resolver.findMethod(nsAd, "tryShowDownloadAdDialog"),
+                deoptimize = true,
+            )
+            hooks.install(
+                id = "reader-chapter-insert-ad-view-null",
+                method = resolver.findUniqueMethodByArityAndReturn(
+                    nsAd,
+                    arity = 2,
+                    returnTypeName = "android.view.ViewGroup",
+                    methodName = "getChapterInsertAdView"
+                ),
+                deoptimize = true,
+                body = { null },
+            )
+            hooks.replaceBooleanFalse(
+                id = "nsad-enable-pub-book-ad",
+                method = resolver.findMethod(nsAd, "enablePubBookAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanTrue(
+                id = "nsad-disable-offline-fake-ad",
+                method = resolver.findMethod(nsAd, "disableOfflineFakeAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "reader-local-book-load-ad",
+                method = resolver.findMethod(
+                    "com.dragon.read.reader.ad.ReaderAdManager",
+                    "checkCanLoadAdInLocalBook",
+                    "int"
+                ),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "reader-depend-card-ad",
+                method = resolver.findMethod(
+                    nsAdDepend, "enableReadCardAd", "com.dragon.read.reader.model.SaaSBookInfo"
+                ),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "reader-depend-local-front-ad",
+                method = resolver.findMethod(nsAdDepend, "isLocalBookShowChapterFrontAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "reader-depend-local-middle-ad",
+                method = resolver.findMethod(nsAdDepend, "isLocalBookShowChapterMiddleAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanTrue(
+                id = "reader-depend-ad-free",
+                method = resolver.findMethod(nsAdDepend, "readerIsAdFree"),
+                deoptimize = true,
+            )
+
+            // 阅读流动态插入广告门面
+            val dynFacade = "com.dragon.read.ad.dynamicrequest.facade.ReadFlowAdDynamicInsertFacade"
+            hooks.replaceBooleanFalse(
+                id = "reader-dynamic-insert-valid-ad",
+                method = resolver.findMethod(dynFacade, "isExistValidAd"),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.install(
+                id = "reader-dynamic-insert-model-null",
+                method = resolver.findMethod(dynFacade, "getOneStopAdModel"),
+                deoptimize = true,
+                body = { null },
+            )
+
+            hooks.replaceBooleanFalse(
+                id = "exp-enable-short-story-ad",
+                method = resolver.findMethod(expUtil, "enableShortStoryAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanTrue(
+                id = "exp-shield-svip-privilege-ad",
+                method = resolver.findMethod(expUtil, "isShieldSVipPrivilegeAd"),
+                deoptimize = true,
+            )
+            listOf(
+                "exp-content-in-touch-ad" to "enableContentInTouchAd",
+                "exp-innovation-ad" to "innovationAdSwitch",
+                "exp-chapter-end-ec-center" to "chapterEndEcCenterSwitch",
+                "exp-douyin-auth-free-ad-dialog" to "douyinAuthFreeAdDialogEnable",
+            ).forEach { (id, fieldName) ->
+                hooks.replaceBooleanFalse(
+                    id = id,
+                    method = resolver.findNoArgBooleanGetterReadingField(expUtil, fieldName),
+                    deoptimize = true,
+                    knownMissingOnMiss = true,
+                )
+            }
+        }
+
+        // ── 14d. 书城 Banner 广告占位 & 推荐流广告（IBookMallAdMgr / FeedDrawAdManager）──
+        if (bookmallOn) {
+            val bookMallImpls = resolver.findClassImplementingInterface(
+                "com.dragon.read.ad.bookmall.IBookMallAdMgr"
+            )
+            for (cls in bookMallImpls) {
+                val bannerModelMethod = resolver.findMethodBySignature(
+                    cls.name,
+                    "com.dragon.read.ad.bookmall.AdBannerHolder\$BookMallAdBannerModel",
+                    "com.dragon.read.rpc.model.CellViewData"
+                )
+                if (bannerModelMethod != null) {
+                    hooks.install(
+                        id = "bookmall-banner-ad-null:${cls.name}",
+                        method = bannerModelMethod,
+                        deoptimize = true,
+                        body = { null },
+                    )
+                }
+            }
+
+            val feedDraw = "com.dragon.read.ad.feeddraw.FeedDrawAdManager"
+            hooks.install(
+                id = "feed-draw-ad-null",
+                method = resolver.findMethod(feedDraw, "getAd"),
+                deoptimize = true,
+                body = { null },
+            )
+            hooks.install(
+                id = "feed-draw-ad-page-create-noop",
+                requireVoid = true,
+                method = resolver.findMethod(feedDraw, "onPageCreate"),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+            hooks.install(
+                id = "feed-draw-ad-video-change-noop",
+                requireVoid = true,
+                method = resolver.findMethod(feedDraw, "onVideoChange"),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+        }
+
+        // ── 14f. 短剧完播贴片 & 短剧 Banner 请求闸门 & 进度条/推荐流广告 ────────
+        if (seriesOn) {
+            hooks.replaceBooleanFalse(
+                id = "nsad-enable-progress-ad",
+                method = resolver.findMethod(nsAd, "enableProgressAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "nsad-enable-recommend-flow-ad",
+                method = resolver.findMethod(nsAd, "enableRecommendFlowAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "play-end-patch-ad-enable",
+                method = resolver.findMethod(
+                    "com.dragon.read.ad.onestop.playendpatch.PlayEndPatchAdServiceImpl",
+                    "enableBackPatchAd"
+                ),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "series-banner-can-request",
+                method = resolver.findMethod(
+                    "com.dragon.read.ad.onestop.seriesbanner.impl.BannerDependImpl",
+                    "canRequestSeriesBanner"
+                ),
+                deoptimize = true,
+            )
+            listOf(
+                "exp-short-video-ad" to "shortVideoAdEnable",
+                "exp-recommend-flow-ad" to "enableRecommendFlowAd",
+            ).forEach { (id, fieldName) ->
+                hooks.replaceBooleanFalse(
+                    id = id,
+                    method = resolver.findNoArgBooleanGetterReadingField(expUtil, fieldName),
+                    deoptimize = true,
+                    knownMissingOnMiss = true,
+                )
+            }
+        }
+
+        // ── 14g. 听书广告深层闸门 & 漫画广告依赖 ──────────────────────────────
+        if (audioComicOn) {
+            hooks.replaceBooleanFalse(
+                id = "nsad-enable-sdk-patch-ad",
+                method = resolver.findMethod(nsAd, "enableSdkPatchAd"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanTrue(
+                id = "audio-depend-ad-free",
+                method = resolver.findMethod(nsAdDepend, "audioIsAdFree", "String"),
+                deoptimize = true,
+            )
+            val audioAdMgr = "com.dragon.read.component.audio.impl.ui.ad.AudioAdManager"
+            hooks.replaceBooleanFalse(
+                id = "audio-mgr-infoflow-avail",
+                method = resolver.findMethod(audioAdMgr, "checkInfoFlowAdAvailable", "String"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "audio-mgr-infoflow-enable",
+                method = resolver.findMethod(audioAdMgr, "checkInfoFlowAdEnable"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "audio-mgr-patch-avail",
+                method = resolver.findMethod(audioAdMgr, "checkPatchAdAvailable", "String"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "audio-mgr-patch-enable",
+                method = resolver.findMethod(audioAdMgr, "checkPatchAdEnable"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "audio-mgr-patch-chapter-change",
+                method = resolver.findMethod(audioAdMgr, "canShowPatchAdInChapterChange", "String"),
+                deoptimize = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "audio-mgr-intercept-play",
+                method = resolver.findMethodIgnoringParams(audioAdMgr, "interceptStartPlay", "boolean"),
+                deoptimize = true,
+            )
+            hooks.install(
+                id = "audio-mgr-vip-dialog-noop",
+                requireVoid = true,
+                method = resolver.findMethod(audioAdMgr, "showVipPurchaseDialog", "String"),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+            val fqAudioSvc = "com.dragon.read.ad.banner.impl.FanqieAudioAdServiceImpl"
+            hooks.replaceBooleanFalse(
+                id = "audio-svc-infoflow",
+                method = resolver.findMethod(fqAudioSvc, "enableRequestAudioInfoFlowAd"),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.replaceBooleanFalse(
+                id = "audio-svc-patch",
+                method = resolver.findMethod(fqAudioSvc, "enableRequestAudioPatchAd"),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+
+            val comicDepend = "com.dragon.read.component.NsComicAdDependImpl"
+            hooks.replaceBooleanTrue(
+                id = "comic-depend-is-vip",
+                method = resolver.findMethod(comicDepend, "isVipUser"),
+                deoptimize = true,
+                knownMissingOnMiss = true,
+            )
+            hooks.install(
+                id = "comic-depend-vip-dialog-noop",
+                requireVoid = true,
+                method = resolver.findMethod(comicDepend, "showVipDialog"),
+                deoptimize = true,
+                body = { /* no-op */ },
+            )
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 15. 统一弹窗队列广告/推广拦截（PopProxy，按设置页分类开关动态拼装名单）
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun installPopupAdInterceptor() {
+        val blockedPopIds = buildSet {
+            if (flags.enabled(ModuleConfig.POP_BLOCK_UPDATE)) addAll(POP_UPDATE_IDS)
+            if (flags.enabled(ModuleConfig.POP_BLOCK_SYSTEM_GUIDE)) addAll(POP_SYSTEM_GUIDE_IDS)
+            if (flags.enabled(ModuleConfig.POP_BLOCK_WELFARE_BANNER)) addAll(POP_WELFARE_BANNER_IDS)
+            if (flags.enabled(ModuleConfig.POP_BLOCK_ECOM_AD) || flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)) {
+                addAll(POP_ECOM_AD_IDS)
+            }
+            if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) add("series_guide_bottom_banner")
+            if (flags.enabled(ModuleConfig.UI_SEARCH_PURIFY)) add("search_ai_entrance_toast_guide")
+        }
+        if (blockedPopIds.isEmpty()) return
+
+        val popProxy = resolver.findClass("com.dragon.read.pop.PopProxy") ?: return
+        val iProps = resolver.findClass("com.dragon.read.pop.IProperties") ?: return
+        val iListener = resolver.findClass("com.dragon.read.pop.IPopProxy\$IListener")
+        val getIdMethod = runCatching {
+            iProps.getDeclaredMethod("getID").apply { isAccessible = true }
+        }.getOrNull() ?: return
+        val getPrivateNameMethod = runCatching {
+            iProps.getDeclaredMethod("getPrivateName").apply { isAccessible = true }
+        }.getOrNull()
+        val listenerInterceptMethod = runCatching {
+            iListener?.getDeclaredMethod("intercept")?.apply { isAccessible = true }
+        }.getOrNull()
+
+        val targets = popProxy.declaredMethods.filter { m ->
+            !m.isSynthetic &&
+                m.parameterCount >= 5 &&
+                m.parameterTypes.getOrNull(1) == iProps &&
+                (m.name == "popup" || m.name == "enqueue\$utils_release")
+        }
+        if (targets.isEmpty()) {
+            hooks.reportLoss("pop-proxy-ad-filter", "no core popup/enqueue overload found on PopProxy")
+            return
+        }
+        for (m in targets) {
+            val tag = "${m.name}/${m.parameterCount}/${m.returnType.simpleName}"
+            hooks.install(
+                id = "pop-proxy-ad-filter:$tag",
+                method = m,
+                deoptimize = true,
+                body = { chain ->
+                    val props = chain.args.getOrNull(1)
+                    val popId = props?.let { runCatching { getIdMethod.invoke(it) as? String }.getOrNull() }
+                    val privateName = props?.let {
+                        runCatching { getPrivateNameMethod?.invoke(it) as? String }.getOrNull()
+                    }
+                    if ((popId != null && popId in blockedPopIds) ||
+                        (privateName != null && privateName in blockedPopIds)
+                    ) {
+                        log.info("blocked popup via PopProxy($tag): id=$popId name=$privateName")
+                        val listener = chain.args.getOrNull(3)
+                        if (listener != null && listenerInterceptMethod != null) {
+                            runCatching { listenerInterceptMethod.invoke(listener) }
+                        }
+                        null
+                    } else {
+                        chain.proceed()
+                    }
+                }
+            )
+        }
+    }
+
     internal companion object {
         // Passively displayed positions; USER-INITIATED reward / coin positions are intentionally
         // absent. Additions must be justified by a call-site analysis of
@@ -814,7 +1297,72 @@ class AdHooks(
             //   - 调用点 e43.f 操作 OneStopAdModel（onVisible / onHolderSelected），
             //     属于信息流被动广告位，不是用户主动触发的激励流程
             // 两个宿主共用同一条常量，故只登记一份。
-            "recommend_video"
+            "recommend_video",
+            // ── v0.9.4：7.4.9.32 DEX 审计补齐 ───────────────────────────────────
+            "intelligence_ad",
+            "play_end_patch_ad",
+            "inline_trigger_ad"
+        )
+
+        val POP_UPDATE_IDS = setOf(
+            "force_upgrade_dialog",
+            "official_upgrade_dialog",
+            "gray_upgrade_dialog",
+        )
+
+        val POP_SYSTEM_GUIDE_IDS = setOf(
+            "teen_mode_guide_bottom_pop",
+            "douyin_bind_bottom_pop",
+            "douyin_bind_bottom_pop_v2",
+            "bookmall_douyin_auth_guide",
+            "app_widget_guide_dialog",
+            "book_store_widget_guide_dialog",
+            "push_guide_bottom_pop",
+            "bookmall_sign_in_popup",
+            "annual_sign_bookmall",
+            "add_bookshelf_guide_dialog",
+            "bottom_tab_landing_guide",
+        )
+
+        val POP_WELFARE_BANNER_IDS = setOf(
+            "polaris_common_top_banner",
+            "polaris_double_top_banner",
+            "polaris_modal_lynx_popup_dialog",
+            "polaris_red_packet_split_guide_bar",
+            "unknown_polaris_banner",
+            "new_user_red_packet_top_banner",
+            "new_user_take_cash_top_banner",
+            "take_cash_small_bottom_banner",
+            "withdraw_bottom_banner",
+            "quick_money_challenge_top_banner",
+            "reading_book_red_envelope_bottom_banner",
+            "continue_piggy_bank_task_top_banner",
+            "little_widget_redpacket_top_banner",
+            "game_center_top_banner",
+            "mini_game_top_banner",
+            "live_streaming_top_banner",
+            "local_life_top_banner",
+            "play_games_guide_tips",
+        )
+
+        val POP_ECOM_AD_IDS = setOf(
+            "bookmall_ad_popup",
+            "watch_video_for_no_ad_dialog",
+            "read_book_without_ad_privilege_dialog",
+            "not_standard_ad_dialog",
+            "ad_free_guide",
+            "ad_free_signin_top_banner",
+            "bookmall_ecom_popup",
+            "bookmall_promotion_ecom_popup",
+            "bookmall_ecom_auth_guidance",
+            "bookmall_ecom_coupon_urge",
+            "bookmall_ecom_qcpx_coupon",
+            "bookmall_caijing_popup",
+            "tt_ecom_marketing_popup",
+            "ec_qcpx_coupon_push_popup",
+            "vip_on_trail_dialog",
+            "short_video_retention_popup_dialog",
+            "exit_series_player_retention_staggered_popup",
         )
 
         /**

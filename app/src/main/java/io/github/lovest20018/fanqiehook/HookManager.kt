@@ -1,4 +1,4 @@
-package dev.operit.fanqiehook
+package io.github.lovest20018.fanqiehook
 
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.HookHandle
@@ -23,7 +23,7 @@ class HookManager(
      * 命中审计开关：打开后每条 hook 被真实调用的瞬间都会写一行 `hook hit[n]: <id>`。
      *
      * 默认关（发布版日志保持安静）。由宿主 cache 目录下的标记文件 `fanqiehook.audit` 打开，
-     * 见 [dev.operit.fanqiehook.FanqieModule]。存在的意义是排查「偶发漏拦」这类报告：
+     * 见 [io.github.lovest20018.fanqiehook.FanqieModule]。存在的意义是排查「偶发漏拦」这类报告：
      * 用户说看到广告但日志里什么都没发生时，唯一能把问题钉死的信息就是「那一刻宿主到底问没问
      * 我们的闸门」—— 有 `hook hit` 说明宿主拿到 false 还是播了（得换 hook 点），
      * 没有说明这条链路压根没走这些方法（得找新入口）。

@@ -1,93 +1,47 @@
-name: Sync to Xposed Modules Repo
+name: Build & Release
 
-# 每次 push 到 main（或手动触发）时：
-# 1. sync    → 把完整源码同步到 Xposed-Modules-Repo/dev.operit.fanqiehook
-# 2. release → 在 CI 上构建 release APK（KEYSTORE_BASE64 固定签名），
-#              发布到模块仓库 Release（tag: [versionCode]-[versionName]，已存在则覆盖更新）。
-# 官方构建系统会监听模块仓库的 push 与 Release，自动更新 modules.lsposed.org 页面。
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       publish_release:
-        description: '构建 APK 并发布 Release 到模块仓库（代码未变更时手动补发）'
+        description: '强制构建并发布 Release'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
   contents: write
 
 jobs:
-  sync:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout source repo
-        uses: actions/checkout@v5
-        with:
-          path: source
-
-      - name: Checkout Xposed modules repo
-        uses: actions/checkout@v5
-        with:
-          repository: Xposed-Modules-Repo/dev.operit.fanqiehook
-          token: ${{ secrets.XPOSED_REPO_TOKEN }}
-          path: xposed-repo
-
-      - name: Sync source files into modules repo
-        run: |
-          rsync -a --delete \
-            --exclude='.git/' \
-            --exclude='.github/' \
-            --exclude='.gradle/' \
-            --exclude='.idea/' \
-            --exclude='.kotlin/' \
-            --exclude='local.properties' \
-            --exclude='*.log' \
-            --exclude='release/' \
-            --exclude='**/build/' \
-            source/ xposed-repo/
-
-      - name: Commit and push
-        run: |
-          cd xposed-repo
-          git config user.name "afwfv"
-          git config user.email "afwfv@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "No changes to sync"
-          else
-            git commit -m "chore: sync from afwfv/FanqieHook @ ${GITHUB_SHA::7}"
-            git push origin main
-          fi
-
-  # 检查自上次构建以来是否有 app 本身（源码/资源/构建配置）变更。
-  # 只有涉及 app 的变更才重新构建发布；纯 CI / 文档改动跳过构建。
   check:
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.app-changed.outputs.changed }}
     steps:
       - name: Checkout source repo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Detect app code changes
         id: app-changed
         env:
-          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          repo=Xposed-Modules-Repo/dev.operit.fanqiehook
-          # 从模块仓库最新 release notes 解析上次构建的 commit
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repo=${{ github.repository }}
           last_sha=$(gh release view --repo "$repo" --json body -q '.body' 2>/dev/null | grep -oE '[0-9a-f]{40}' | head -1 || true)
           if [ -z "$last_sha" ]; then
             echo "No previous release, will build."
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # app 相关文件在此区间是否有变化
           changed_files=$(git diff --name-only "$last_sha"..HEAD -- app build.gradle.kts settings.gradle.kts gradle.properties gradle gradlew gradlew.bat)
           if [ -n "$changed_files" ]; then
             echo "App code changed:"
@@ -98,26 +52,24 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 每次 push 到 main 且 app 代码有变更时自动构建并发布；手动触发勾选 publish_release 可强制发布。
   release:
     needs: check
-    if: needs.check.outputs.changed == 'true' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')
+    if: needs.check.outputs.changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source repo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
-          # 需要完整历史以生成 release notes（git log 上次commit..HEAD）
           fetch-depth: 0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Cache Gradle
-        uses: actions/cache@v6
+        uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
@@ -126,22 +78,32 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Set up fixed signing keystore
+      - name: Set up signing keystore
         env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
           KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          if [ -n "$SIGNING_KEY_BASE64" ]; then
+            echo "$SIGNING_KEY_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/keystore.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${SIGNING_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_ALIAS=${SIGNING_ALIAS}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_KEY_PASSWORD=${SIGNING_PASSWORD}" >> "$GITHUB_ENV"
+            echo "Using SIGNING_KEY_BASE64"
+          elif [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/keystore.jks"
             echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
             [ -n "$KEYSTORE_PASSWORD" ] && echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             [ -n "$KEYSTORE_ALIAS" ] && echo "KEYSTORE_ALIAS=$KEYSTORE_ALIAS" >> "$GITHUB_ENV"
             [ -n "$KEYSTORE_KEY_PASSWORD" ] && echo "KEYSTORE_KEY_PASSWORD=$KEYSTORE_KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "Using fixed signing keystore from KEYSTORE_BASE64"
+            echo "Using KEYSTORE_BASE64"
           else
-            echo "KEYSTORE_BASE64 not set, using default signing"
+            echo "No signing keystore secret configured; using Gradle debug signing"
           fi
 
       - name: Build release APK
@@ -149,29 +111,23 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Read version from module.prop
+      - name: Read version metadata
         id: version
         run: |
+          pkgId=$(grep '^id=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2 | tr -d '\r')
           versionCode=$(grep '^versionCode=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2 | tr -d '\r')
           versionName=$(grep '^version=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2 | tr -d '\r' | sed 's/^v//')
-          echo "tag=${versionCode}-${versionName}" >> "$GITHUB_OUTPUT"
+          echo "pkgId=${pkgId}" >> "$GITHUB_OUTPUT"
+          echo "lspTag=${versionCode}-${versionName}" >> "$GITHUB_OUTPUT"
           echo "versionName=${versionName}" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "FanqiePure-v${versionName}.apk"
+          sha256sum app/build/outputs/apk/release/app-release.apk "FanqiePure-v${versionName}.apk" > SHA256SUMS.txt
 
       - name: Prepare release notes
-        env:
-          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
         run: |
-          # 模块仓库与自家仓库共用同一份更新说明
-          tag="${{ steps.version.outputs.tag }}"
-
-          # 从旧 release notes 解析上次发布的 commit，用于回退生成本次变更日志
-          last_sha=$(gh release view "$tag" --repo Xposed-Modules-Repo/dev.operit.fanqiehook --json body -q '.body' 2>/dev/null | grep -oE '[0-9a-f]{40}' | head -1 || true)
-
-          # 从 CHANGELOG.md 读取更新说明：优先按当前版本号匹配「## x.x.x」段，其次「未发布」段
+          ver="${{ steps.version.outputs.versionName }}"
           changelog_section=""
           if [ -f CHANGELOG.md ]; then
-            ver="${{ steps.version.outputs.versionName }}"
-            # 1) 按版本号段读取（支持 ## 0.3.0、## v0.3.0、## 0.3.0 - 日期 等标题）
             changelog_section=$(awk -v v="$ver" '
               /^## / {
                 t = $2; sub(/^v/, "", t);
@@ -179,77 +135,85 @@ jobs:
               }
               flag { print }
             ' CHANGELOG.md 2>/dev/null | sed '/^[[:space:]]*$/d')
-            # 2) 找不到对应版本段时，回退「未发布」段
-            if [ -z "$changelog_section" ]; then
-              changelog_section=$(awk '/^## 未发布$/{flag=1; next} /^## / && flag{flag=0} flag{print}' CHANGELOG.md 2>/dev/null | sed '/^[[:space:]]*$/d')
-            fi
           fi
-
           if [ -n "$changelog_section" ]; then
-            { echo "更新内容:"; echo "$changelog_section"; } > RELEASE_NOTES.md
+            { echo "## 番茄净化（FanqiePure）v${ver}"; echo ""; echo "$changelog_section"; } > RELEASE_NOTES.md
           else
-            # 回退：上次发布以来的全部提交（排除 merge）；无记录则取最近 15 条
-            if [ -n "$last_sha" ] && [ "$last_sha" != "$GITHUB_SHA" ]; then
-              log=$(git log --no-merges --oneline "$last_sha"..HEAD)
-            else
-              log=$(git log --no-merges --oneline -15 HEAD)
-            fi
-
-            # 过滤 CI/构建等内部提交（消息以 ci/chore/build/test 开头，或带 (ci) 作用域），保留面向用户的变更
-            # 注意 git log --oneline 输出为 "hash 提交信息"，需跳过行首 hash 再匹配
-            user_changes=$(echo "$log" | grep -viE '^[0-9a-f]+\s+(ci|chore|build|test)(\([^)]*\))?:|^[0-9a-f]+\s+[a-z]+\(ci\):' || true)
-
-            # 无用户可见变更时给出提示
-            if [ -z "$user_changes" ]; then
-              echo "本次更新无面向用户的变更（仅内部维护更新）。" > RELEASE_NOTES.md
-            else
-              { echo "更新内容:"; echo "$user_changes"; } > RELEASE_NOTES.md
-            fi
+            echo "## 番茄净化（FanqiePure）v${ver}" > RELEASE_NOTES.md
           fi
           echo "" >> RELEASE_NOTES.md
           echo "Built from \`$GITHUB_SHA\`" >> RELEASE_NOTES.md
 
-      # 先发布自家仓库（用 GITHUB_TOKEN，永远可用），再发布模块仓库。
-      # 顺序很重要：模块仓库那步依赖 XPOSED_REPO_TOKEN，一旦该 secret 失效/过期，
-      # 它后面的步骤会被整体 skip。曾经因此出现「构建成功 + 两处 Release 都没发出」，
-      # 而 update.json 指向的正是自家仓库，导致模块中心更新链路一起挂掉。
-      # 现在即便 token 失效，自家仓库的 Release（含 CI 固定签名 APK）仍会正常发布，
-      # 模块仓库那步照旧失败并把 CI 标红，问题依旧可见。
-      - name: Publish release on own repo (upsert)
+      - name: Publish release on GitHub
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="v${{ steps.version.outputs.versionName }}"
+          ver="${{ steps.version.outputs.versionName }}"
+          tag="v${ver}"
           repo=${{ github.repository }}
 
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-            echo "Tag $tag already exists, deleting and recreating..."
-            gh release delete "$tag" --repo "$repo" --yes
+            gh release upload "$tag" app/build/outputs/apk/release/app-release.apk "FanqiePure-v${ver}.apk" SHA256SUMS.txt --repo "$repo" --clobber
+            gh release edit "$tag" --repo "$repo" --title "番茄净化 v${ver}" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$tag" \
+              app/build/outputs/apk/release/app-release.apk \
+              "FanqiePure-v${ver}.apk" \
+              SHA256SUMS.txt \
+              --repo "$repo" \
+              --title "番茄净化 v${ver}" \
+              --notes-file RELEASE_NOTES.md \
+              --latest
           fi
 
-          gh release create "$tag" \
-            app/build/outputs/apk/release/app-release.apk \
-            --repo "$repo" \
-            --title "FanqieHook v${{ steps.version.outputs.versionName }}" \
-            --notes-file RELEASE_NOTES.md \
-            --latest
-
-      - name: Publish release on Xposed modules repo (upsert)
+      - name: Sync release to Xposed-Modules-Repo
         env:
-          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+          LSPOSED_REPO_TOKEN: ${{ secrets.LSPOSED_REPO_TOKEN }}
+          XPOSED_REPO_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
         run: |
-          tag="${{ steps.version.outputs.tag }}"
-          repo=Xposed-Modules-Repo/dev.operit.fanqiehook
+          token="${LSPOSED_REPO_TOKEN:-$XPOSED_REPO_TOKEN}"
+          if [ -z "$token" ]; then
+            echo "LSPOSED_REPO_TOKEN / XPOSED_REPO_TOKEN not configured; skipping Xposed-Modules-Repo sync."
+            exit 0
+          fi
+          export GH_TOKEN="$token"
+          ver="${{ steps.version.outputs.versionName }}"
+          lspTag="${{ steps.version.outputs.lspTag }}"
+          lspRepo="Xposed-Modules-Repo/${{ steps.version.outputs.pkgId }}"
 
-          # 同名 tag 已存在则先删除再重建（保证模块中心始终指向最新构建）
-          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-            echo "Tag $tag already exists, deleting and recreating..."
-            gh release delete "$tag" --repo "$repo" --yes
+          if ! gh repo view "$lspRepo" >/dev/null 2>&1; then
+            echo "::warning::Repository $lspRepo does not exist yet (submit at Xposed-Modules-Repo/submission first)."
+            exit 0
           fi
 
-          gh release create "$tag" \
-            app/build/outputs/apk/release/app-release.apk \
-            --repo "$repo" \
-            --title "FanqieHook v${{ steps.version.outputs.versionName }}" \
-            --notes-file RELEASE_NOTES.md \
-            --latest
+          # Sync SUMMARY
+          summary="番茄小说 (com.dragon.read) 去广告与非阅读区净化模块，内置原生设置页，适配 7.4.9.32+。"
+          summary_b64=$(printf '%s' "$summary" | base64 -w0)
+          summary_sha=$(gh api "repos/$lspRepo/contents/SUMMARY" --jq '.sha' 2>/dev/null || true)
+          if [ -n "$summary_sha" ]; then
+            gh api -X PUT "repos/$lspRepo/contents/SUMMARY" -f message="Sync SUMMARY for v${ver}" -f content="$summary_b64" -f sha="$summary_sha" >/dev/null
+          else
+            gh api -X PUT "repos/$lspRepo/contents/SUMMARY" -f message="Sync SUMMARY for v${ver}" -f content="$summary_b64" >/dev/null
+          fi
+
+          # Sync README.md with absolute logo URL
+          readme_b64=$(sed 's|src="assets/logo.png"|src="https://raw.githubusercontent.com/Lovest20018/FanqieHook/main/assets/logo.png"|g' README.md | base64 -w0)
+          readme_sha=$(gh api "repos/$lspRepo/contents/README.md" --jq '.sha' 2>/dev/null || true)
+          if [ -n "$readme_sha" ]; then
+            gh api -X PUT "repos/$lspRepo/contents/README.md" -f message="Sync README for v${ver}" -f content="$readme_b64" -f sha="$readme_sha" >/dev/null
+          else
+            gh api -X PUT "repos/$lspRepo/contents/README.md" -f message="Sync README for v${ver}" -f content="$readme_b64" >/dev/null
+          fi
+
+          # Upsert release in Xposed-Modules-Repo
+          if gh release view "$lspTag" --repo "$lspRepo" >/dev/null 2>&1; then
+            gh release upload "$lspTag" "FanqiePure-v${ver}.apk" --repo "$lspRepo" --clobber
+            gh release edit "$lspTag" --repo "$lspRepo" --title "$ver" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$lspTag" \
+              "FanqiePure-v${ver}.apk" \
+              --repo "$lspRepo" \
+              --title "$ver" \
+              --notes-file RELEASE_NOTES.md \
+              --latest
+          fi

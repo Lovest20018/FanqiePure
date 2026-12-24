@@ -1,0 +1,858 @@
+package io.github.lovest20018.fanqiehook
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import io.github.libxposed.service.XposedService
+
+/**
+ * 番茄净化设置页（纯原生 Material 布局，零第三方 UI 依赖）。
+ *
+ * 通过 [ModuleSettingsApp] 绑定 libxposed API 102 `XposedService`，读写远程 SharedPreferences；
+ * 改动保存后强停并重新打开番茄小说即可生效。
+ */
+class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
+
+    private data class PrefRow(
+        val key: String,
+        val switchView: Switch,
+        val rowView: View,
+    )
+
+    private val prefRows = mutableListOf<PrefRow>()
+    private var preferences: SharedPreferences? = null
+    private var activeService: XposedService? = null
+    private var rendering = false
+    private var darkMode = false
+
+    private lateinit var statusDot: View
+    private lateinit var statusPill: LinearLayout
+    private lateinit var statusTitle: TextView
+    private lateinit var statusHint: TextView
+    private lateinit var hideLauncherSwitch: Switch
+    private lateinit var resetButton: View
+
+    // Palette
+    private var colorBg = 0
+    private var colorSurface = 0
+    private var colorBorder = 0
+    private var colorDivider = 0
+    private var colorTextPrimary = 0
+    private var colorTextSecondary = 0
+    private var colorTextMuted = 0
+    private var colorAccent = 0
+    private var colorAccentTrack = 0
+    private var colorSwitchTrackOff = 0
+    private var colorSwitchThumbOff = 0
+    private var colorRipple = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        darkMode = (night == Configuration.UI_MODE_NIGHT_YES)
+        setTheme(
+            if (darkMode) android.R.style.Theme_Material_NoActionBar
+            else android.R.style.Theme_Material_Light_NoActionBar
+        )
+        super.onCreate(savedInstanceState)
+        initPalette()
+        configureSystemBars()
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(18), dp(16), dp(30))
+        }
+
+        content.addView(buildHeroCard())
+
+        statusHint = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(colorTextMuted)
+            setPadding(dp(6), dp(10), dp(6), 0)
+        }
+        content.addView(statusHint)
+
+        // 快捷操作栏
+        content.addView(buildQuickActionsRow())
+
+        // 1. 核心去广告
+        addSectionHeader(content, "核心去广告")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.AD_SPLASH_TOPVIEW,
+                        "开屏与 TopView 广告",
+                        "拦截冷/热启动开屏、品牌 TopView 与开屏摇一摇"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.AD_BOOKMALL_SCREEN,
+                        "书城与插屏全屏广告",
+                        "拦截 KMP ScreenAd、书城全屏弹窗、书城 Banner 与推荐流广告"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.AD_READER,
+                        "阅读器全链路广告",
+                        "拦截底部 Banner、动态插入流、文内触碰、中插、本地书与离线假广告"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.AD_AUDIO_COMIC,
+                        "听书与漫画广告",
+                        "拦截听书信息流/贴片、防广告抢占播放及漫画阅读器广告"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.AD_SHORT_SERIES,
+                        "短剧广告",
+                        "拦截短剧暂停、完播贴片、短剧 Banner 与横屏插入广告"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.AD_BLOCK_REWARD_ALL,
+                        "彻底零广告（连同激励/金币位一起拦截）",
+                        "关闭时保留「看视频得金币 / 催更 / 解锁」主动入口；开启后所有广告位一律拦截"
+                    ),
+                )
+            )
+        )
+
+        // 2. 底部导航栏精简
+        addSectionHeader(content, "底部导航栏精简")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.TAB_HIDE_MALL,
+                        "隐藏「商城」底栏",
+                        "移除底栏电商商城入口（始终保留书城 / 书架 / 我的）"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.TAB_HIDE_WELFARE,
+                        "隐藏「福利 / 金币」底栏",
+                        "移除底栏领金币福利页入口"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.TAB_HIDE_SERIES,
+                        "隐藏「短剧 / 剧场」底栏",
+                        "移除底栏短剧入口，打造纯阅读模式"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.TAB_HIDE_COMMUNITY,
+                        "隐藏「社区 / 圈子」底栏",
+                        "移除底栏社区与 UGC 入口"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.TAB_HIDE_CATEGORY,
+                        "隐藏「分类」底栏",
+                        "移除底栏分类入口（书城顶部仍可找书）"
+                    ),
+                )
+            )
+        )
+
+        // 3. 弹窗与横幅净化
+        addSectionHeader(content, "弹窗与横幅净化")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.POP_BLOCK_UPDATE,
+                        "屏蔽版本更新弹窗",
+                        "拦截强制/正式/灰度更新提示与升级检查弹窗"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.POP_BLOCK_SYSTEM_GUIDE,
+                        "屏蔽系统骚扰引导弹窗",
+                        "拦截青少年模式、抖音绑定、桌面小组件、推送权限与签到弹窗"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.POP_BLOCK_WELFARE_BANNER,
+                        "屏蔽福利 / 红包 / 游戏 / 直播横幅",
+                        "拦截顶部/底部红包、提现挑战、小游戏、直播与本地生活横幅"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.POP_BLOCK_ECOM_AD,
+                        "屏蔽商业化 / 电商 / 免广诱导弹窗",
+                        "拦截书城广告弹窗、电商营销、看视频免广弹窗与退出挽留弹窗"
+                    ),
+                )
+            )
+        )
+
+        // 4. 非阅读页面元素净化
+        addSectionHeader(content, "非阅读页面净化")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.UI_BOOKSHELF_BANNER,
+                        "隐藏书架顶部广告 / 活动 Banner",
+                        "阻断书架页顶部 Banner 刷新与展示"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_BOOKSHELF_FEED,
+                        "关闭书架下方推荐瀑布流",
+                        "关闭书架底部的「猜你喜欢」推荐流，仅保留收藏书籍"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_BOOKMALL_PENDANT,
+                        "隐藏书城悬浮挂件 / 浮球",
+                        "屏蔽书城红包宝箱、小游戏激励挂件与 Lynx 浮窗"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_MINE_PURIFY,
+                        "净化「我的」页推广板块",
+                        "隐藏「我的」页任务福利条、直播分发入口与 VIP 促销横幅"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_MINE_FEED,
+                        "隐藏「我的」页底部推荐信息流",
+                        "关闭「我的」页底部的瀑布流内容推荐"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_SEARCH_PURIFY,
+                        "净化搜索页 AI 与 VIP 推广",
+                        "隐藏搜索页 AI 悬浮球、Banner/搜索框 AI 入口及 VIP 推广卡片"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_READER_NON_READING,
+                        "去除阅读器内非阅读导流",
+                        "拦截阅读器短剧推广横幅、小说页短剧导流浮条与阅读金币进度条"
+                    ),
+                )
+            )
+        )
+
+        // 5. 客户端会员与特权
+        addSectionHeader(content, "客户端会员与特权")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.VIP_CLIENT_UNLOCK,
+                        "放行客户端 VIP 与全场景免广特权",
+                        "放行本地下载/听书/离线/自动翻页/免广判定（服务端锁定章节仍不可免费读）"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.VIP_HIDE_ENTRANCE,
+                        "隐藏各处 VIP 推广入口",
+                        "隐藏阅读器与广告区 VIP 引导及章末付费 VIP 入口"
+                    ),
+                )
+            )
+        )
+
+        // 6. 高级与调试
+        addSectionHeader(content, "高级与调试")
+        content.addView(buildAdvancedCard())
+
+        // 7. 关于模块
+        addSectionHeader(content, "关于模块")
+        content.addView(buildAboutCard())
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(colorBg)
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            addView(
+                content,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            scroll.setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        }
+        setContentView(scroll)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as ModuleSettingsApp).observe(this)
+    }
+
+    override fun onStop() {
+        (application as ModuleSettingsApp).observe(null)
+        super.onStop()
+    }
+
+    override fun onServiceStateChanged(service: XposedService?, preferences: SharedPreferences?) {
+        this.activeService = service
+        this.preferences = preferences
+        renderState()
+    }
+
+    private fun renderState() {
+        val prefs = preferences
+        val connected = prefs != null
+        renderConnectionStatus(connected, activeService)
+
+        rendering = true
+        for (row in prefRows) {
+            val value = prefs?.getBoolean(row.key, ModuleConfig.defaultOf(row.key))
+                ?: ModuleConfig.defaultOf(row.key)
+            row.switchView.isChecked = value
+            row.switchView.isEnabled = connected
+            row.rowView.isEnabled = connected
+            row.rowView.alpha = if (connected) 1f else 0.52f
+        }
+        resetButton.isEnabled = connected
+        resetButton.alpha = if (connected) 1f else 0.52f
+        hideLauncherSwitch.isChecked = isLauncherIconHidden()
+        rendering = false
+    }
+
+    private fun renderConnectionStatus(connected: Boolean, service: XposedService?) {
+        val pillBg = GradientDrawable().apply { cornerRadius = dp(12).toFloat() }
+        val dotBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+
+        if (connected) {
+            pillBg.setColor(0x2E22C55E)
+            pillBg.setStroke(dp(1), 0x5522C55E)
+            dotBg.setColor(0xFF4ADE80.toInt())
+            val fw = runCatching {
+                "${service?.frameworkName ?: "LSPosed"} API ${service?.apiVersion ?: 102}"
+            }.getOrDefault("LSPosed API 102")
+            statusTitle.text = "已激活 · $fw"
+            statusTitle.setTextColor(0xFFDCFCE7.toInt())
+            statusHint.text = "修改开关会自动同步；强停并重新打开番茄小说后全部生效。"
+        } else {
+            pillBg.setColor(0x33F59E0B)
+            pillBg.setStroke(dp(1), 0x66F59E0B)
+            dotBg.setColor(0xFFFBBF24.toInt())
+            statusTitle.text = "未检测到 LSPosed 服务"
+            statusTitle.setTextColor(0xFFFEF3C7.toInt())
+            statusHint.text = "请先在 LSPosed 管理器中启用「番茄净化」并勾选作用域「番茄小说」，然后重新打开本页。"
+        }
+        statusPill.background = pillBg
+        statusDot.background = dotBg
+    }
+
+    private fun initPalette() {
+        if (darkMode) {
+            colorBg = 0xFF100E12.toInt()
+            colorSurface = 0xFF1A161D.toInt()
+            colorBorder = 0xFF2D2530.toInt()
+            colorDivider = 0xFF26202A.toInt()
+            colorTextPrimary = 0xFFF5F3F7.toInt()
+            colorTextSecondary = 0xFFB0A6B8.toInt()
+            colorTextMuted = 0xFF8C8194.toInt()
+            colorAccent = 0xFFFF6B5B.toInt()
+            colorAccentTrack = 0xFF5C2324.toInt()
+            colorSwitchTrackOff = 0xFF352E3A.toInt()
+            colorSwitchThumbOff = 0xFFB0A6B8.toInt()
+            colorRipple = 0x22FFFFFF
+        } else {
+            colorBg = 0xFFF7F4F4.toInt()
+            colorSurface = 0xFFFFFFFF.toInt()
+            colorBorder = 0xFFEBE3E3.toInt()
+            colorDivider = 0xFFF2ECEC.toInt()
+            colorTextPrimary = 0xFF1E1617.toInt()
+            colorTextSecondary = 0xFF635456.toInt()
+            colorTextMuted = 0xFF8A7A7C.toInt()
+            colorAccent = 0xFFE63946.toInt()
+            colorAccentTrack = 0xFFFBCAD0.toInt()
+            colorSwitchTrackOff = 0xFFDDD4D5.toInt()
+            colorSwitchThumbOff = 0xFFFFFFFF.toInt()
+            colorRipple = 0x141E1617
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureSystemBars() {
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = if (Build.VERSION.SDK_INT >= 30) Color.TRANSPARENT else colorBg
+            window.navigationBarColor = if (Build.VERSION.SDK_INT >= 30) Color.TRANSPARENT else colorBg
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.decorView.post {
+                val controller = window.insetsController ?: return@post
+                val lightFlags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                controller.setSystemBarsAppearance(if (darkMode) 0 else lightFlags, lightFlags)
+            }
+        } else if (!darkMode) {
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
+
+    private fun buildHeroCard(): View {
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF9E1B24.toInt(), 0xFFC82834.toInt(), 0xFFE6483F.toInt())
+            ).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), if (darkMode) 0x55FF8A7A else 0x33FFFFFF)
+            }
+            elevation = dp(4).toFloat()
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val iconView = ImageView(this).apply {
+            setImageDrawable(applicationInfo.loadIcon(packageManager))
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(0x33000000)
+            }
+            clipToOutline = true
+        }
+        topRow.addView(
+            iconView,
+            LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(16) }
+        )
+
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(
+            TextView(this).apply {
+                text = getString(R.string.app_name)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(0xFFFFFFFF.toInt())
+            }
+        )
+        val hostInfo = detectTargetHostVersion()
+        titleCol.addView(
+            TextView(this).apply {
+                text = "v${getModuleVersionName()} · 番茄小说 $hostInfo"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(0xFFFCE4E4.toInt())
+                setPadding(0, dp(3), 0, 0)
+            }
+        )
+        topRow.addView(
+            titleCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        hero.addView(topRow)
+
+        statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(14), dp(8))
+        }
+        statusDot = View(this)
+        statusPill.addView(
+            statusDot,
+            LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) }
+        )
+        statusTitle = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        statusPill.addView(statusTitle)
+        hero.addView(
+            statusPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        )
+        return hero
+    }
+
+    private fun buildQuickActionsRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+
+        val appInfoBtn = createActionChip("强停 / 重启番茄") {
+            openTargetAppSettings()
+        }
+        resetButton = createActionChip("恢复默认设置") {
+            resetAllPreferences()
+        }
+
+        row.addView(
+            appInfoBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
+        )
+        row.addView(
+            resetButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        return row
+    }
+
+    private fun createActionChip(label: String, onClick: () -> Unit): View {
+        val tv = TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorAccent)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            val shape = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(colorSurface)
+                setStroke(dp(1), colorBorder)
+            }
+            background = RippleDrawable(ColorStateList.valueOf(colorRipple), shape, shape)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        return tv
+    }
+
+    private data class ItemSpec(val key: String, val title: String, val summary: String)
+
+    private fun buildSwitchCard(items: List<ItemSpec>): View {
+        val card = createCardContainer()
+        items.forEachIndexed { index, item ->
+            if (index > 0) card.addView(createDivider())
+            val row = buildPrefSwitchRow(item)
+            prefRows += row
+            card.addView(row.rowView)
+        }
+        return card
+    }
+
+    private fun buildAdvancedCard(): View {
+        val card = createCardContainer()
+        val items = listOf(
+            ItemSpec(
+                ModuleConfig.ADV_HIDE_PACKAGES,
+                "Java 层隐藏敏感包名",
+                "对番茄隐藏 LSPosed / Magisk / Frida 与本模块包名"
+            ),
+            ItemSpec(
+                ModuleConfig.ADV_LOG_EXEC,
+                "记录宿主环境探测命令",
+                "命中 getprop / proc / su 等探测命令时写入日志"
+            ),
+            ItemSpec(
+                ModuleConfig.ADV_BLOCK_EXEC,
+                "拦截宿主环境探测命令",
+                "将敏感探测命令替换为无害空指令（默认关）"
+            ),
+            ItemSpec(
+                ModuleConfig.ADV_AUDIT_HITS,
+                "开启 Hook 命中审计日志",
+                "记录各条规则实际触发次数，便于排查偶发漏广告"
+            ),
+            ItemSpec(
+                ModuleConfig.ADV_REWARD_TRACE,
+                "开启激励链追踪日志",
+                "只读记录激励发奖回调到 cache/fanqiehook.reward.jsonl"
+            ),
+            ItemSpec(
+                ModuleConfig.ADV_NET_AUDIT,
+                "开启网络 URL 审计",
+                "只读记录广告与任务接口 URL 到 cache/fanqiehook.net.jsonl"
+            ),
+        )
+        items.forEachIndexed { index, item ->
+            if (index > 0) card.addView(createDivider())
+            val row = buildPrefSwitchRow(item)
+            prefRows += row
+            card.addView(row.rowView)
+        }
+
+        // 本地开关：隐藏桌面图标（直接修改 LauncherAlias，无需等待远程 prefs）
+        card.addView(createDivider())
+        val launcherSwitch = createStyledSwitch()
+        hideLauncherSwitch = launcherSwitch
+        launcherSwitch.isChecked = isLauncherIconHidden()
+        launcherSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (rendering) return@setOnCheckedChangeListener
+            setLauncherIconHidden(isChecked)
+        }
+        val launcherRow = buildGenericSwitchRow(
+            title = "隐藏桌面图标",
+            summary = "隐藏后仅从 LSPosed 管理器模块页点击进入本设置页",
+            switchView = launcherSwitch
+        )
+        card.addView(launcherRow)
+        return card
+    }
+
+    private fun buildAboutCard(): View {
+        val card = createCardContainer()
+        card.addView(
+            buildInfoRow(
+                title = "模块包名",
+                summary = packageName,
+                onClick = null
+            )
+        )
+        card.addView(createDivider())
+        card.addView(
+            buildInfoRow(
+                title = "作用域",
+                summary = "仅作用于番茄小说（com.dragon.read），不含红果",
+                onClick = null
+            )
+        )
+        card.addView(createDivider())
+        card.addView(
+            buildInfoRow(
+                title = "维护仓库",
+                summary = REPO_URL,
+                onClick = { openUrl(REPO_URL) }
+            )
+        )
+        return card
+    }
+
+    private fun buildPrefSwitchRow(spec: ItemSpec): PrefRow {
+        val sw = createStyledSwitch()
+        sw.setOnCheckedChangeListener { _, isChecked ->
+            if (rendering) return@setOnCheckedChangeListener
+            val prefs = preferences ?: return@setOnCheckedChangeListener
+            runCatching {
+                prefs.edit().putBoolean(spec.key, isChecked).apply()
+            }.onFailure {
+                Toast.makeText(this, "保存失败：${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val row = buildGenericSwitchRow(spec.title, spec.summary, sw)
+        return PrefRow(spec.key, sw, row)
+    }
+
+    private fun buildGenericSwitchRow(
+        title: String,
+        summary: String,
+        switchView: Switch
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = RippleDrawable(ColorStateList.valueOf(colorRipple), null, null)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (switchView.isEnabled) switchView.toggle()
+            }
+        }
+
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(
+            TextView(this).apply {
+                text = title
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(colorTextPrimary)
+            }
+        )
+        textCol.addView(
+            TextView(this).apply {
+                text = summary
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(colorTextSecondary)
+                setPadding(0, dp(3), dp(12), 0)
+                setLineSpacing(dp(2).toFloat(), 1f)
+            }
+        )
+
+        row.addView(
+            textCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        row.addView(
+            switchView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        return row
+    }
+
+    private fun buildInfoRow(title: String, summary: String, onClick: (() -> Unit)?): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            if (onClick != null) {
+                background = RippleDrawable(ColorStateList.valueOf(colorRipple), null, null)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+        }
+        row.addView(
+            TextView(this).apply {
+                text = title
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(colorTextPrimary)
+            }
+        )
+        row.addView(
+            TextView(this).apply {
+                text = summary
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(if (onClick != null) colorAccent else colorTextSecondary)
+                setPadding(0, dp(2), 0, 0)
+            }
+        )
+        return row
+    }
+
+    private fun createStyledSwitch(): Switch {
+        val thumbColors = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(colorAccent, colorSwitchThumbOff)
+        )
+        val trackColors = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(colorAccentTrack, colorSwitchTrackOff)
+        )
+        return Switch(this).apply {
+            thumbTintList = thumbColors
+            trackTintList = trackColors
+        }
+    }
+
+    private fun createCardContainer(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(colorSurface)
+            setStroke(dp(1), colorBorder)
+        }
+        clipToOutline = true
+    }
+
+    private fun createDivider(): View = View(this).apply {
+        setBackgroundColor(colorDivider)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            marginStart = dp(16)
+            marginEnd = dp(16)
+        }
+    }
+
+    private fun addSectionHeader(parent: LinearLayout, title: String) {
+        parent.addView(
+            TextView(this).apply {
+                text = title
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(colorTextMuted)
+                setPadding(dp(6), dp(18), dp(6), dp(8))
+            }
+        )
+    }
+
+    private fun resetAllPreferences() {
+        val prefs = preferences ?: return
+        runCatching {
+            val editor = prefs.edit()
+            for ((key, value) in ModuleConfig.DEFAULTS) {
+                editor.putBoolean(key, value)
+            }
+            editor.apply()
+            renderState()
+            Toast.makeText(this, "已恢复默认设置，请重启番茄小说", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(this, "重置失败：${it.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openTargetAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", ModuleConfig.TARGET_PACKAGE, null)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "未找到番茄小说应用信息页", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "无法打开链接", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun isLauncherIconHidden(): Boolean {
+        val comp = ComponentName(this, "$packageName.LauncherAlias")
+        val state = packageManager.getComponentEnabledSetting(comp)
+        return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    }
+
+    private fun setLauncherIconHidden(hidden: Boolean) {
+        val comp = ComponentName(this, "$packageName.LauncherAlias")
+        val newState = if (hidden) {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+        packageManager.setComponentEnabledSetting(comp, newState, PackageManager.DONT_KILL_APP)
+        Toast.makeText(
+            this,
+            if (hidden) "已隐藏桌面图标，可从 LSPosed 模块页进入" else "已恢复桌面图标",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getModuleVersionName(): String = runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+    }.getOrDefault("1.0.0")
+
+    @Suppress("DEPRECATION")
+    private fun detectTargetHostVersion(): String = runCatching {
+        val pi = packageManager.getPackageInfo(ModuleConfig.TARGET_PACKAGE, 0)
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
+        "v${pi.versionName} ($code)"
+    }.getOrDefault("未安装")
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics
+    ).toInt()
+
+    private companion object {
+        const val REPO_URL = "https://github.com/Lovest20018/FanqieHook"
+    }
+}

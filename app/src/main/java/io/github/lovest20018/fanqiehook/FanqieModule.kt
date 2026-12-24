@@ -1,4 +1,4 @@
-package dev.operit.fanqiehook
+package io.github.lovest20018.fanqiehook
 
 import android.content.pm.PackageInfo
 import android.os.Build
@@ -9,11 +9,12 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
-import dev.operit.fanqiehook.hooks.AdHooks
-import dev.operit.fanqiehook.hooks.AntiDetectHooks
-import dev.operit.fanqiehook.hooks.AdNetworkAudit
-import dev.operit.fanqiehook.hooks.RewardHooks
-import dev.operit.fanqiehook.hooks.VipHooks
+import io.github.lovest20018.fanqiehook.hooks.AdHooks
+import io.github.lovest20018.fanqiehook.hooks.AntiDetectHooks
+import io.github.lovest20018.fanqiehook.hooks.AdNetworkAudit
+import io.github.lovest20018.fanqiehook.hooks.NonReadingPurifyHooks
+import io.github.lovest20018.fanqiehook.hooks.RewardHooks
+import io.github.lovest20018.fanqiehook.hooks.VipHooks
 
 /**
  * Modern libxposed API 102 entry point.
@@ -151,38 +152,42 @@ class FanqieModule : XposedModule() {
             // Host-writable dir used when the .so must be extracted (module runs as host UID).
             hostDataDir = param.applicationInfo.dataDir
         )
-        // 命中审计开关：宿主 cache 目录下存在 `fanqiehook.audit` 即打开（发布版也能用，
-        // 不需要专门出一个诊断包）。排查「偶发漏拦」时让用户建这个文件复现一次，
-        // 日志里就能看出那一刻宿主到底问没问我们的闸门。
+        // 读取模块设置页写入的远程配置（API 102 原生 getRemotePreferences）+ 调试文件覆写。
+        val remotePrefs = runCatching {
+            getRemotePreferences(ModuleConfig.PREF_FILE)
+        }.onFailure { e ->
+            log.warn("getRemotePreferences failed: ${e.javaClass.simpleName}: ${e.message}")
+        }.getOrNull()
+        val flags = Flags(param.applicationInfo.dataDir, remotePrefs)
+
         val auditMarker = runCatching {
             File(param.applicationInfo.dataDir, "cache/fanqiehook.audit")
         }.getOrNull()
-        val auditHits = auditMarker?.exists() == true
+        val auditHits = (auditMarker?.exists() == true) || flags.enabled(ModuleConfig.ADV_AUDIT_HITS)
         log.info(
             "hook hit audit: " +
-                if (auditHits) "ON (${auditMarker?.path})" else "off"
+                if (auditHits) "ON" else "off"
         )
 
         classResolver = resolver
         val manager = HookManager(this, log, auditHits = auditHits).also { hookManager = it }
 
-        // Single entry point for every ad-related hook.
-        // Each `installXxx` is internally try/catch; one failure cannot stop the rest.
-        AdHooks(manager, resolver, log, hostPackage = packageName).installAll()
+        // 核心去广告与统一弹窗过滤（按模块设置页开关执行）
+        AdHooks(manager, resolver, log, flags).installAll()
 
-        // 会员判定放行（客户端侧；正文仍由服务端按账号下发，见 VipHooks 注释）。
-        VipHooks(manager, resolver).installAll()
+        // 非阅读区深度净化（底栏精简、更新拦截、书架/书城挂件/我的页/搜索页净化）
+        NonReadingPurifyHooks(manager, resolver, log, flags).installAll()
 
-        // 激励视频 / 金币发奖全链观测（只读）：从 SDK 的完成回调到 LuckyCat 发奖的每一跳
-        // 都落一条 jsonl。判断「秒领」卡在客户端还是服务端，只能靠这些真实回调码。
-        val flags = Flags(param.applicationInfo.dataDir)
+        // 客户端会员与全场景免广特权放行
+        VipHooks(manager, resolver, flags).installAll()
+
+        // 激励链观测（只读，默认关，可在设置页开启）
         RewardHooks(manager, resolver, log, flags, param.applicationInfo.dataDir).installAll()
 
-        // 网络层审计（只读）：广告召回 / 发奖 / 任务 / 金币类请求的 URL 与关键 query。
-        // 金币宝箱那条「看视频领 2317」实测不走小说阅读器的奖励链，只能从这一层看。
+        // 网络层审计（只读，默认关，可在设置页开启）
         AdNetworkAudit(manager, resolver, log, flags, param.applicationInfo.dataDir).installAll()
 
-        // 反检测（Java 层）：包枚举过滤 + 检测命令取证。
+        // Java 层反检测
         AntiDetectHooks(manager, resolver, log, flags, param.applicationInfo.dataDir).installAll()
 
         // The one line that answers "did this host version break anything?".
@@ -392,12 +397,22 @@ class FanqieModule : XposedModule() {
         //   74332 (7.4.3.32) Fanqie – USB 真机实测 52 条 hook 全部安装、skipped=0；
         //                      series guide 接口 ym4.q0 → bo4.q0 由候选表跟上，v93.d 的
         //                      显示动画并入 invoke 后由现有回退覆盖。详见 CHANGELOG 0.9.1。
+        //   74932 (7.4.9.32) Fanqie – 全量 26 DEX (356,825 类) 静态审计与补齐：
+        //                      - 修复漂移项：PrivilegeManager#b(VipCommonSubType) → c(VipCommonSubType)
+        //                        改为按参数类型签名定位；短剧导流管理器（nr4.q0 / y64.o）改为按稳定
+        //                        参数类型 SeriesGuideFloatingView 反查；阅读器短剧推广横幅替换失效的
+        //                        v93.d 为 NsAdDependImpl / ReaderNaturalFlowBannerRequestManager 稳定闸门；
+        //                        网络审计移除失效硬编码 m44.a 与不可挂接的抽象接口 INetworkApi
+        //                      - 补齐遗漏去广告链路：PrivilegeManager 全部免广特权 + IKmpPrivilegeManager、
+        //                        KMP ScreenAd（书城全屏/插屏广告）、PopProxy 统一弹窗广告拦截、
+        //                        阅读器 Banner/中插/动态流/文内触碰/离线假广告/本地书/免广弹窗、
+        //                        书城 Banner 占位、FeedDraw 推荐流广告、短剧完播贴片、听书与漫画深层闸门
         // Versions sharing one AdHooks implementation because no target moved between them.
+        // 仅聚焦番茄小说（com.dragon.read），移除红果作用域。
         val SUPPORTED_VERSION_CODES = mapOf(
-            "com.dragon.read" to setOf(
-                73532L, 73718L, 73732L, 73917L, 73967L, 73932L, 74132L, 74332L, 74532L
-            ),
-            "com.phoenix.read" to setOf(73532L, 73732L, 73932L)
+            ModuleConfig.TARGET_PACKAGE to setOf(
+                73532L, 73718L, 73732L, 73917L, 73967L, 73932L, 74132L, 74332L, 74532L, 74932L
+            )
         )
 
         val TARGET_PACKAGES = SUPPORTED_VERSION_CODES.keys

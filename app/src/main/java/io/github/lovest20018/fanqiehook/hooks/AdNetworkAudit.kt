@@ -1,9 +1,10 @@
-package dev.operit.fanqiehook.hooks
+package io.github.lovest20018.fanqiehook.hooks
 
-import dev.operit.fanqiehook.ClassResolver
-import dev.operit.fanqiehook.Flags
-import dev.operit.fanqiehook.HookManager
-import dev.operit.fanqiehook.ModuleLog
+import io.github.lovest20018.fanqiehook.ClassResolver
+import io.github.lovest20018.fanqiehook.Flags
+import io.github.lovest20018.fanqiehook.HookManager
+import io.github.lovest20018.fanqiehook.ModuleConfig
+import io.github.lovest20018.fanqiehook.ModuleLog
 import java.io.File
 import java.lang.reflect.Method
 
@@ -39,44 +40,27 @@ class AdNetworkAudit(
     private val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     fun installAll() {
-        if (!flags.enabled("n4.netAudit")) return
-        installSignHeaderInterceptor()
-        installTTNetBoundary()
-        installKmpBoundary()
+        if (!flags.enabled(ModuleConfig.ADV_NET_AUDIT)) return
+        installNovelNetInterceptor()
     }
 
-    private fun installSignHeaderInterceptor() {
-        val m = pick("m44.a", "intercept") ?: return
-        log.info("net: m44.a#intercept -> ${signatureOf(m)}")
-        hooks.install(id = "net:sign-interceptor", method = m, deoptimize = false) { chain ->
-            scan(chain.args, "m44")
+    /**
+     * 挂接稳定、非混淆的 Retrofit `NetInterceptor#intercept(Chain)` 观测网络 URL。
+     * 原先硬编码 `m44.a`（跨版漂移）以及抽象接口 `INetworkApi`（无法直接 hook）
+     * 会在每次启动产生 6 条 lost；改为挂具体拦截器实现类。
+     */
+    private fun installNovelNetInterceptor() {
+        val m = pick("com.bytedance.novel.data.request.NetInterceptor", "intercept") ?: return
+        log.info("net: NetInterceptor#intercept -> ${signatureOf(m)}")
+        hooks.install(id = "net:novel-interceptor", method = m, deoptimize = false) { chain ->
+            val req = chain.args.firstOrNull()?.let { c ->
+                runCatching { c.javaClass.getMethod("request").invoke(c) }.getOrNull()
+            }
+            val url = req?.let { r ->
+                runCatching { r.javaClass.getMethod("getUrl").invoke(r) as? String }.getOrNull()
+            }
+            if (url != null) scan(listOf(url), "net")
             chain.proceed()
-        }
-    }
-
-    private fun installTTNetBoundary() {
-        val cls = "com.bytedance.ttnet.INetworkApi"
-        for ((id, name) in listOf(
-            "net:ttnet-get" to "doGet",
-            "net:ttnet-post" to "doPost",
-            "net:ttnet-postbody" to "postBody",
-        )) {
-            val m = pick(cls, name) ?: continue
-            hooks.install(id = id, method = m, deoptimize = false) { chain ->
-                scan(chain.args, "ttnet.$name")
-                chain.proceed()
-            }
-        }
-    }
-
-    private fun installKmpBoundary() {
-        val cls = "com.dragon.read.kmp.network.INetworkApi"
-        for ((id, name) in listOf("net:kmp-get" to "get", "net:kmp-post" to "post")) {
-            val m = pick(cls, name) ?: continue
-            hooks.install(id = id, method = m, deoptimize = false) { chain ->
-                scan(chain.args, "kmp.$name")
-                chain.proceed()
-            }
         }
     }
 
