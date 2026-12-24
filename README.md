@@ -8,7 +8,7 @@
 
 ## 下载与说明
 
-- [下载最新版本（GitHub Releases）](https://github.com/Lovest20018/FanqieHook/releases)
+- [下载最新版本（GitHub Releases）](https://github.com/Lovest20018/FanqiePure/releases)
 - 独立包名：`io.github.lovest20018.fanqiehook`（与上游原版 `dev.operit.fanqiehook` 完全隔离，在 LSPosed 仓库与模块列表中可清晰辨识；首次安装建议停用或卸载原包名模块避免重复 Hook）
 - 作用域：仅作用于**番茄小说**（`com.dragon.read`），不包含红果免费短剧
 - 已完成番茄小说 **7.4.9.32（74932）** 全量 26 DEX 静态审计，移除了版本硬限制，通过明文符号 Hook + DexKit 接口/字段/签名动态定位自动兼容后续版本
@@ -40,8 +40,8 @@
 3. 在 LSPosed 中启用「番茄净化」，确认作用域已勾选 `com.dragon.read`
 4. 打开「番茄净化」设置页按需调整开关，强停并重新打开番茄小说生效
 
-欢迎在 [GitHub Issues](https://github.com/Lovest20018/FanqieHook/issues) 提交反馈。
+欢迎在 [GitHub Issues](https://github.com/Lovest20018/FanqiePure/issues) 提交反馈。
 
 > 免责声明：仅供学习研究，请自行评估账号与使用风险。
 
-最初 fork 自 [afwfv/FanqieHook](https://github.com/afwfv/FanqieHook)，自 v1.0.0 起以独立包名持续维护。
+基于 [afwfv/FanqieHook](https://github.com/afwfv/FanqieHook) 持续维护 · [MIT License](LICENSE)

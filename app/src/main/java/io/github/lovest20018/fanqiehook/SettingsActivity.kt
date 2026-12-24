@@ -853,6 +853,6 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
     ).toInt()
 
     private companion object {
-        const val REPO_URL = "https://github.com/Lovest20018/FanqieHook"
+        const val REPO_URL = "https://github.com/Lovest20018/FanqiePure"
     }
 }

@@ -197,7 +197,7 @@ jobs:
           fi
 
           # Sync README.md with absolute logo URL
-          readme_b64=$(sed 's|src="assets/logo.png"|src="https://raw.githubusercontent.com/Lovest20018/FanqieHook/main/assets/logo.png"|g' README.md | base64 -w0)
+          readme_b64=$(sed 's|src="assets/logo.png"|src="https://raw.githubusercontent.com/Lovest20018/FanqiePure/main/assets/logo.png"|g' README.md | base64 -w0)
           readme_sha=$(gh api "repos/$lspRepo/contents/README.md" --jq '.sha' 2>/dev/null || true)
           if [ -n "$readme_sha" ]; then
             gh api -X PUT "repos/$lspRepo/contents/README.md" -f message="Sync README for v${ver}" -f content="$readme_b64" -f sha="$readme_sha" >/dev/null

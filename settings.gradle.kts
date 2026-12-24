@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FanqieHook"
+rootProject.name = "FanqiePure"
 include(":app")
