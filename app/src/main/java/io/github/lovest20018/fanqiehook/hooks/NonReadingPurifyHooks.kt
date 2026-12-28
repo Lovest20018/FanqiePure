@@ -40,6 +40,40 @@ class NonReadingPurifyHooks(
         installReaderEndPagePurify()
     }
 
+    /** 7.4.9.32 的书城、个人页和搜索分别创建发布入口。 */
+    fun installEditorFloatFilter() {
+        if (!flags.enabled(ModuleConfig.UI_EDITOR_FLOAT)) return
+        // 推荐流单独调度这个任务，它只负责构造和挂载羽毛按钮。
+        val task = resolver.findMethod("w34.t2", "run")?.takeIf {
+            it.declaringClass.name == "w34.t2" &&
+                Runnable::class.java.isAssignableFrom(it.declaringClass) &&
+                it.declaringClass.declaredFields.any { field ->
+                    field.type.name == "com.dragon.read.component.biz.impl.bookmall.holder.staggeredinfinite.StaggeredPagerInfiniteHolder"
+                }
+        }
+        hooks.install("purify-editor-bookmall", task, deoptimize = true, requireVoid = true) { null }
+
+        // 两种「我的」布局均创建已隐藏的视图，然后调用 show()，保留创建和清理流程。
+        val helper = "com.dragon.read.social.pagehelper.editor.CommunityInfiniteEditorHelper"
+        val show = resolver.findMethod(helper, "show")?.takeIf { it.declaringClass.name == helper }
+        hooks.install("purify-editor-mine", show, deoptimize = true, requireVoid = true) { null }
+
+        // 搜索组件没有入口时，宿主工厂本身就返回 null。
+        val editor = resolver.findClass("com.dragon.read.component.biz.impl.bookmall.widge.b1")
+        val factory = resolver.findMethod("em5.c", "v")?.takeIf {
+            it.declaringClass == editor?.superclass && it.returnType.name == "em5.n" &&
+                !java.lang.reflect.Modifier.isStatic(it.modifiers)
+        }
+        hooks.install("purify-editor-float", factory, deoptimize = true) { chain ->
+            if (editor?.isInstance(chain.thisObject) == true) {
+                log.info("hidden floating editor entrance")
+                null
+            } else {
+                chain.proceed()
+            }
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // 1. 底部导航栏精简（动态定位 BottomTabBarLayout 添加 Tab 入口 + 按枚举类型过滤）
     // ─────────────────────────────────────────────────────────────────────────

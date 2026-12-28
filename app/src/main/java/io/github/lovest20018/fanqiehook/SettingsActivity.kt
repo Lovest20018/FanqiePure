@@ -194,6 +194,11 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                         "屏蔽商业化与电商弹窗",
                         "拦截电商营销、优惠券和退出挽留弹窗"
                     ),
+                    ItemSpec(
+                        ModuleConfig.POP_SERIES_PREFERENCE,
+                        "屏蔽短剧兴趣偏好弹窗",
+                        "拦截自动弹出的新用户兴趣选择，保留手动调整偏好的入口"
+                    ),
                 )
             )
         )
@@ -219,6 +224,16 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                         "屏蔽书城红包宝箱、小游戏激励挂件与 Lynx 浮窗"
                     ),
                     ItemSpec(
+                        ModuleConfig.UI_MALL_CHANNEL,
+                        "隐藏书城顶部「商城」频道",
+                        "从书城频道列表移除商城，底部导航栏的商城入口单独设置（7.4.9.32）"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_EDITOR_FLOAT,
+                        "隐藏橙色羽毛发布按钮",
+                        "隐藏书城、「我的」和部分搜索页右下角的悬浮发布入口，保留创作中心（7.4.9.32）"
+                    ),
+                    ItemSpec(
                         ModuleConfig.UI_MINE_PURIFY,
                         "净化「我的」页推广板块",
                         "隐藏「我的」页任务福利条、金币提现卡、直播分发入口与 VIP 促销横幅"
@@ -242,6 +257,54 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                         ModuleConfig.UI_READER_NON_READING,
                         "去除阅读器内非阅读导流",
                         "隐藏小说页短剧导流浮条、阅读金币进度条、全书完推荐页与章末推荐页"
+                    ),
+                )
+            )
+        )
+
+        addSectionHeader(content, "阅读器深度净化")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.READER_COIN_ENTRY,
+                        "隐藏阅读器金币入口",
+                        "隐藏正文页的「登录领金币」和「赚金币」入口（7.4.9.32）"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_GIFT,
+                        "隐藏章末送礼与打赏",
+                        "移除章末送礼物和礼物榜入口，保留手动查看本章讨论"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_AUTO_REVIEW,
+                        "屏蔽自动邀评与评分提示",
+                        "关闭阅读和退出时的自动书评邀请，保留手动评论和主动跳转"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_REVIEW_PREVIEW,
+                        "隐藏章末热门书评与邀评卡片",
+                        "收起章节末尾的书评预览与写书评引导"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_URGE,
+                        "隐藏章末催更组合栏",
+                        "隐藏末章催更栏。同栏的打卡、写想法和送礼等入口也会一起隐藏"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_FORUM,
+                        "隐藏章末书圈推荐",
+                        "隐藏本章讨论旁的书圈引导，保留讨论按钮和菜单中的书圈入口"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_AUTHOR,
+                        "隐藏作者有话说",
+                        "跳过独立的作者寄语卡片，正文中的作者文字不受影响"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_PARAGRAPH,
+                        "隐藏段评气泡与数量",
+                        "将正文段落的评论计数设为零，保留通过选中文字发表评论的路径"
                     ),
                 )
             )

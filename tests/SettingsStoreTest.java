@@ -40,7 +40,9 @@ class SettingsStoreTest {
                     default -> throw new AssertionError(method);
                 });
         var defaults = ModuleConfig.INSTANCE.getDEFAULTS();
-        check(defaults.size() == 33);
+        check(defaults.size() == 44);
+        for (String key : List.of(ModuleConfig.POP_SERIES_PREFERENCE, ModuleConfig.UI_MALL_CHANNEL,
+                ModuleConfig.READER_COIN_ENTRY, ModuleConfig.UI_EDITOR_FLOAT)) check(defaults.get(key));
         var store = new SettingsStore(prefs);
         check(store.getConfirmed().equals(defaults));
         for (String key : defaults.keySet()) {
@@ -69,6 +71,6 @@ class SettingsStoreTest {
         check(classifier.match("https://a.fqnovel.com/page?task=reward") == null);
         check(classifier.match("https://a.example.com/reward") == null);
         check(classifier.match("bad url") == null);
-        System.out.println("PASS 33 settings: failed commit, exception, retry, isolation, reset and URL privacy");
+        System.out.println("PASS 44 settings: failed commit, exception, retry, isolation, reset and URL privacy");
     }
 }

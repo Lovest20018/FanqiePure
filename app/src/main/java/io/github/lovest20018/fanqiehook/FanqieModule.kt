@@ -15,6 +15,8 @@ import io.github.lovest20018.fanqiehook.hooks.AdNetworkAudit
 import io.github.lovest20018.fanqiehook.hooks.NonReadingPurifyHooks
 import io.github.lovest20018.fanqiehook.hooks.RewardHooks
 import io.github.lovest20018.fanqiehook.hooks.VipHooks
+import io.github.lovest20018.fanqiehook.hooks.ReaderInteractionHooks
+import io.github.lovest20018.fanqiehook.hooks.MallChannelFilter
 
 /**
  * Modern libxposed API 102 entry point.
@@ -176,7 +178,17 @@ class FanqieModule : XposedModule() {
         AdHooks(manager, resolver, log, flags).installAll()
 
         // 非阅读区深度净化（底栏精简、更新拦截、书架/书城挂件/我的页/搜索页净化）
-        NonReadingPurifyHooks(manager, resolver, log, flags).installAll()
+        val purify = NonReadingPurifyHooks(manager, resolver, log, flags)
+        purify.installAll()
+
+        // 章末、金币与书城频道的混淆方法仅核对过 7.4.9.32。
+        if (versionCode == 74932L) {
+            ReaderInteractionHooks(manager, resolver, flags).installAll()
+            purify.installEditorFloatFilter()
+            if (flags.enabled(ModuleConfig.UI_MALL_CHANNEL)) {
+                MallChannelFilter.install(manager, resolver, log)
+            }
+        }
 
         // 仅过滤 VIP 推广界面
         VipHooks(manager, resolver, flags).installAll()

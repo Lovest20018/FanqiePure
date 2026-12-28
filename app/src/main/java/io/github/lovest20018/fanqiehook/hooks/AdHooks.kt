@@ -1084,6 +1084,7 @@ class AdHooks(
             if (flags.enabled(ModuleConfig.POP_BLOCK_WELFARE_BANNER)) addAll(POP_WELFARE_BANNER_IDS)
             if (bookmall) add("bookmall_ad_popup")
             if (flags.enabled(ModuleConfig.POP_BLOCK_ECOM_AD)) addAll(POP_ECOM_AD_IDS)
+            if (flags.enabled(ModuleConfig.POP_SERIES_PREFERENCE)) add("new_user_preference_dialog")
             if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) add("series_guide_bottom_banner")
             if (flags.enabled(ModuleConfig.UI_SEARCH_PURIFY)) add("search_ai_entrance_toast_guide")
         }

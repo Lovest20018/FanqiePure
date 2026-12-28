@@ -30,16 +30,29 @@ object ModuleConfig {
     const val POP_BLOCK_SYSTEM_GUIDE = "pop_block_system_guide"
     const val POP_BLOCK_WELFARE_BANNER = "pop_block_welfare_banner"
     const val POP_BLOCK_ECOM_AD = "pop_block_ecom_ad"
+    const val POP_SERIES_PREFERENCE = "pop_series_preference"
 
     // ── 4. 非阅读页面元素净化 ────────────────────────────────────────────────
     const val UI_BOOKSHELF_BANNER = "ui_bookshelf_banner"
     const val UI_BOOKSHELF_FEED = "ui_bookshelf_feed"
     const val UI_BOOKMALL_PENDANT = "ui_bookmall_pendant"
+    const val UI_MALL_CHANNEL = "ui_mall_channel"
+    const val UI_EDITOR_FLOAT = "ui_editor_float"
     const val UI_MINE_PURIFY = "ui_mine_purify"
     const val UI_GOLD_COIN_PENDANT = "ui_gold_coin_pendant"
     const val UI_MINE_FEED = "ui_mine_feed"
     const val UI_SEARCH_PURIFY = "ui_search_purify"
     const val UI_READER_NON_READING = "ui_reader_non_reading"
+
+    // 阅读器深度净化
+    const val READER_GIFT = "reader_gift"
+    const val READER_COIN_ENTRY = "reader_coin_entry"
+    const val READER_AUTO_REVIEW = "reader_auto_review"
+    const val READER_REVIEW_PREVIEW = "reader_review_preview"
+    const val READER_URGE = "reader_urge"
+    const val READER_FORUM = "reader_forum"
+    const val READER_AUTHOR = "reader_author"
+    const val READER_PARAGRAPH = "reader_paragraph"
 
     // ── 5. VIP 推广净化 ──────────────────────────────────────────────────
     const val VIP_HIDE_TRIAL = "vip_hide_trial"
@@ -80,16 +93,29 @@ object ModuleConfig {
         POP_BLOCK_SYSTEM_GUIDE to true,
         POP_BLOCK_WELFARE_BANNER to true,
         POP_BLOCK_ECOM_AD to true,
+        POP_SERIES_PREFERENCE to true,
 
         // 非阅读页面元素净化
         UI_BOOKSHELF_BANNER to true,
         UI_BOOKSHELF_FEED to true,
         UI_BOOKMALL_PENDANT to true,
+        UI_MALL_CHANNEL to true,
+        UI_EDITOR_FLOAT to true,
         UI_MINE_PURIFY to true,
         UI_GOLD_COIN_PENDANT to true,
         UI_MINE_FEED to false,
         UI_SEARCH_PURIFY to true,
         UI_READER_NON_READING to true,
+
+        // 阅读器深度净化
+        READER_GIFT to true,
+        READER_COIN_ENTRY to true,
+        READER_AUTO_REVIEW to true,
+        READER_REVIEW_PREVIEW to true,
+        READER_URGE to true,
+        READER_FORUM to true,
+        READER_AUTHOR to false,
+        READER_PARAGRAPH to false,
 
         // VIP 推广净化
         VIP_HIDE_TRIAL to false,
