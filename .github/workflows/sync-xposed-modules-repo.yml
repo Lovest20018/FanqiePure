@@ -1,204 +1,69 @@
-name: Build & Release
+name: Build and verify FanqiePure
 
 on:
   push:
     branches: [ main, debug ]
-    tags: [ 'v*' ]
+  release:
+    types: [ published ]
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: '强制构建并发布 Release'
-        required: false
-        default: true
-        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  check:
+  build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    outputs:
-      changed: ${{ steps.app-changed.outputs.changed }}
     steps:
-      - name: Checkout source repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
-      - name: Detect app code changes
-        id: app-changed
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$GITHUB_REF_TYPE" == "tag" || "$GITHUB_REF" == "refs/heads/debug" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          repo=${{ github.repository }}
-          last_sha=$(gh release view --repo "$repo" --json body -q '.body' 2>/dev/null | grep 'Built from' | grep -oE '[0-9a-f]{40}' | head -1 || true)
-          if [ -z "$last_sha" ]; then
-            echo "No previous release, will build."
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          changed_files=$(git diff --name-only "$last_sha"..HEAD -- app build.gradle.kts settings.gradle.kts gradle.properties gradle gradlew gradlew.bat)
-          if [ -n "$changed_files" ]; then
-            echo "App code changed:"
-            echo "$changed_files"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No app code changes, skipping build."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  release:
-    needs: check
-    if: needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    env:
-      PUBLISH: ${{ github.ref != 'refs/heads/debug' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && (github.event_name == 'push' || inputs.publish_release) }}
-    steps:
-      - name: Checkout source repo
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+          persist-credentials: false
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+      - name: Build unsigned release for compilation checks only
+        run: |
+          bash gradlew :app:assembleRelease --no-daemon
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      - name: Build with the configured release key
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download locally signed APK and checksum from GitHub Releases
+        id: download
         env:
-          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
-          SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
-          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          umask 077
-          export KEYSTORE_PATH="$RUNNER_TEMP/fanqiepure-release.jks"
-          trap 'rm -f -- "$KEYSTORE_PATH"' EXIT
-          if [[ -n "$SIGNING_KEY_BASE64" ]]; then
-            KEYSTORE_BASE64="$SIGNING_KEY_BASE64"
-            KEYSTORE_ALIAS="$SIGNING_ALIAS"
-            KEYSTORE_PASSWORD="$SIGNING_PASSWORD"
-            KEYSTORE_KEY_PASSWORD="$SIGNING_PASSWORD"
+          tag=$(jq -er '.version' update.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # A development push can precede creation of the release draft.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+            if ! grep -Fxq "$tag" <<< "$tags"; then
+              echo "No release or visible draft for $tag yet. Build only."
+              exit 0
+            fi
           fi
-          if [[ -z "$KEYSTORE_BASE64" ]]; then
-            echo "::error::Missing signing keystore. Debug signing is forbidden."
-            exit 1
-          fi
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
-          unset SIGNING_KEY_BASE64 KEYSTORE_BASE64 SIGNING_PASSWORD SIGNING_ALIAS
-          [[ -n "$KEYSTORE_ALIAS" ]] || unset KEYSTORE_ALIAS
-          [[ -n "$KEYSTORE_PASSWORD" ]] || unset KEYSTORE_PASSWORD
-          [[ -n "$KEYSTORE_KEY_PASSWORD" ]] || unset KEYSTORE_KEY_PASSWORD
-          chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon
-
-      - name: Verify APK signature, version and release notes
-        id: version
+          apk="FanqiePure-$tag.apk"
+          gh release download "$tag" --pattern "$apk" --pattern SHA256SUMS.txt
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+      - name: Check signature, version, update feed and SHA-256
+        if: steps.download.outputs.apk != ''
+        env:
+          APK: ${{ steps.download.outputs.apk }}
         run: |
           set -euo pipefail
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          test -x "$signer"
-          python3 scripts/verify_release.py app/build/outputs/apk/release/app-release.apk "$(dirname "$signer")" --prepare
-
-      - name: Verify module repository access
-        env:
-          GH_TOKEN: ${{ secrets.LSPOSED_REPO_TOKEN || secrets.XPOSED_REPO_TOKEN }}
-        run: |
-          test -n "$GH_TOKEN" || { echo "::error::Missing module repository token"; exit 1; }
-          repo="Xposed-Modules-Repo/${{ steps.version.outputs.pkgId }}"
-          test "$(gh api "repos/$repo" --jq '.permissions.push')" = true || { echo "::error::Cannot push to module repository"; exit 1; }
-
-      - name: Publish release on GitHub
-        if: env.PUBLISH == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ver="${{ steps.version.outputs.versionName }}"
-          tag="v${ver}"
-          repo=${{ github.repository }}
-
-          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-            gh release upload "$tag" "FanqiePure-v${ver}.apk" SHA256SUMS.txt --repo "$repo" --clobber
-            gh release edit "$tag" --repo "$repo" --title "番茄净化 v${ver}" --notes-file RELEASE_NOTES.md
-          else
-            gh release create "$tag" --target "$GITHUB_SHA" \
-              "FanqiePure-v${ver}.apk" \
-              SHA256SUMS.txt \
-              --repo "$repo" \
-              --title "番茄净化 v${ver}" \
-              --notes-file RELEASE_NOTES.md \
-              --latest
-          fi
-
-      - name: Sync release to Xposed-Modules-Repo
-        if: env.PUBLISH == 'true'
-        env:
-          LSPOSED_REPO_TOKEN: ${{ secrets.LSPOSED_REPO_TOKEN }}
-          XPOSED_REPO_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
-        run: |
-          token="${LSPOSED_REPO_TOKEN:-$XPOSED_REPO_TOKEN}"
-          if [ -z "$token" ]; then
-            echo "LSPOSED_REPO_TOKEN / XPOSED_REPO_TOKEN not configured; cannot sync."
-            exit 1
-          fi
-          export GH_TOKEN="$token"
-          ver="${{ steps.version.outputs.versionName }}"
-          lspTag="${{ steps.version.outputs.lspTag }}"
-          lspRepo="Xposed-Modules-Repo/${{ steps.version.outputs.pkgId }}"
-
-          if ! gh repo view "$lspRepo" >/dev/null 2>&1; then
-            echo "::error::Repository $lspRepo does not exist yet (submit at Xposed-Modules-Repo/submission first)."
-            exit 1
-          fi
-
-          # Sync SUMMARY
-          summary="番茄小说 (com.dragon.read) 去广告与非阅读区净化模块，内置原生设置页，适配 7.4.9.32+。"
-          summary_b64=$(printf '%s' "$summary" | base64 -w0)
-          summary_sha=$(gh api "repos/$lspRepo/contents/SUMMARY" --jq '.sha' 2>/dev/null || true)
-          if [ -n "$summary_sha" ]; then
-            gh api -X PUT "repos/$lspRepo/contents/SUMMARY" -f message="Sync SUMMARY for v${ver}" -f content="$summary_b64" -f sha="$summary_sha" >/dev/null
-          else
-            gh api -X PUT "repos/$lspRepo/contents/SUMMARY" -f message="Sync SUMMARY for v${ver}" -f content="$summary_b64" >/dev/null
-          fi
-
-          # Sync README.md with absolute logo URL
-          readme_b64=$(sed 's|src="assets/logo.png"|src="https://raw.githubusercontent.com/Lovest20018/FanqiePure/main/assets/logo.png"|g' README.md | base64 -w0)
-          readme_sha=$(gh api "repos/$lspRepo/contents/README.md" --jq '.sha' 2>/dev/null || true)
-          if [ -n "$readme_sha" ]; then
-            gh api -X PUT "repos/$lspRepo/contents/README.md" -f message="Sync README for v${ver}" -f content="$readme_b64" -f sha="$readme_sha" >/dev/null
-          else
-            gh api -X PUT "repos/$lspRepo/contents/README.md" -f message="Sync README for v${ver}" -f content="$readme_b64" >/dev/null
-          fi
-
-          # Upsert release in Xposed-Modules-Repo
-          if gh release view "$lspTag" --repo "$lspRepo" >/dev/null 2>&1; then
-            gh release upload "$lspTag" "FanqiePure-v${ver}.apk" --repo "$lspRepo" --clobber
-            gh release edit "$lspTag" --repo "$lspRepo" --title "$ver" --notes-file RELEASE_NOTES.md
-          else
-            gh release create "$lspTag" \
-              "FanqiePure-v${ver}.apk" \
-              --repo "$lspRepo" \
-              --title "$ver" \
-              --notes-file RELEASE_NOTES.md \
-              --latest
-          fi
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -x "$tools"
+          python3 scripts/verify_release.py "$APK" "$(dirname "$tools")"
+          test "$(sha256sum "$APK")" = "$(tr -d '\r' < SHA256SUMS.txt)"

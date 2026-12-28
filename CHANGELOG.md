@@ -1,6 +1,6 @@
 # 更新日志
 
-> 维护者请先在 `debug` 分支验证构建与签名，真机测试通过后再合入 `main`。发布流程会将对应版本的说明同步到 GitHub 和 LSPosed 模块仓库。
+> 正式版仅在本机签名。维护者请按[发布步骤](https://github.com/Lovest20018/FanqiePure/blob/main/docs/release.md)核验两个仓库的草稿，并使用下方对应版本的更新说明。
 
 ## 1.0.6
 

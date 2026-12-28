@@ -58,12 +58,13 @@ if __name__ == "__main__":
     apk, tools = map(Path, sys.argv[1:3])
     name, version, code, notes = verify(apk, tools)
     if "--prepare" in sys.argv[3:]:
-        sha = os.environ["GITHUB_SHA"]
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid source commit")
         data = apk.read_bytes()
-        Path(name).write_bytes(data)
-        Path("SHA256SUMS.txt").write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n", encoding="utf-8")
-        Path("RELEASE_NOTES.md").write_text(
+        out = Path("build/release")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / name).write_bytes(data)
+        (out / "SHA256SUMS.txt").write_bytes(f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode())
+        (out / "RELEASE_NOTES.md").write_text(
             f"## 番茄净化（FanqiePure）v{version}\n\n{notes}\n\nBuilt from `{sha}`\n", encoding="utf-8")
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print(f"pkgId={PACKAGE}\nlspTag={code}-{version}\nversionName={version}", file=output)
+        print(f"Prepared {out} for v{version} and {code}-{version}")
