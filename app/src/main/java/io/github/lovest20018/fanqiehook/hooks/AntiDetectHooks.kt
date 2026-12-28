@@ -12,7 +12,7 @@ import java.lang.reflect.Method
  * 反检测对抗（主动侧）：把宿主「查设备上有没有 Xposed / Magisk / Frida」的 Java 路径处理掉。
  *
  * 边界先说清楚：
- *   - 能做的：`PackageManager` 包枚举/查询、`Runtime.exec` 命令行、以及命中时的调用栈取证。
+ *   - 能做的：`PackageManager` 包枚举/查询、`Runtime.exec` 命令行、以及命中计数。
  *   - 做不了的：宿主 native 层（`libmetasec_ml.so` / `libmannorarmor.so`）的 `/proc/self/maps`
  *     扫描、`ptrace` 自检、seccomp 探测。LSPosed 的 hook 只作用于 ArtMethod，
  *     对这些没有任何作用点；真正要过 native 检测只能卸 frida、不用 DexKit、或上内核层。
@@ -36,7 +36,7 @@ class AntiDetectHooks(
         "frida", "riru", "zygisk", "io.github.lovest20018.fanqiehook", "dev.operit.fanqiehook"
     )
 
-    private val execHits = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val execHits = java.util.concurrent.atomic.AtomicInteger()
 
     fun installAll() {
         if (flags.enabled(ModuleConfig.ADV_HIDE_PACKAGES)) installPackageFilters()
@@ -86,7 +86,7 @@ class AntiDetectHooks(
     // 检测命令：`su -c ...` / `ps -A | grep magisk` / `getprop` 这类
     //
     // 默认只记录（拦 exec 会连带影响宿主的合法 shell 调用，例如日志收集）。
-    // 命中时把调用栈前 6 帧写进日志——这是判断「谁在查」的唯一可靠依据。
+    // 仅在用户允许记录时统计次数，不输出命令及调用栈。
     // ─────────────────────────────────────────────────────────────────────
     private fun installExecObserver() {
         val owner = resolver.findClass("java.lang.Runtime") ?: return
@@ -97,12 +97,11 @@ class AntiDetectHooks(
             hooks.install(id = "detect:Runtime#exec/${m.parameterCount}", method = m) { chain ->
                 val cmd = describeCommand(chain.args)
                 if (cmd != null && looksLikeDetection(cmd)) {
-                    val n = execHits.merge(cmd.take(60), 1, Int::plus) ?: 1
-                    if (n <= 3 || n % 50 == 0) {
-                        log.warn("detect: exec(${cmd.take(120)}) caller=${callerFrames()} n=$n")
+                    if (flags.enabled(ModuleConfig.ADV_LOG_EXEC)) {
+                        val n = execHits.incrementAndGet()
+                        if (n <= 3 || n % 50 == 0) log.info("detect: command matches=$n")
                     }
                     if (flags.enabled(ModuleConfig.ADV_BLOCK_EXEC)) {
-                        log.info("detect: blocked exec(${cmd.take(80)})")
                         // 换成一条必然成功但无信息量的命令，保持 Process 契约不破
                         val echo = arrayOf("echo", "ok")
                         val rt = Runtime.getRuntime()
@@ -143,15 +142,6 @@ class AntiDetectHooks(
         if (name == null) return false
         val n = name.lowercase()
         return sensitive.any { n.contains(it) }
-    }
-
-    private fun callerFrames(): String {
-        val st = Throwable().stackTrace
-        return st.asSequence()
-            .drop(2)
-            .filterNot { it.className.startsWith("io.github.lovest20018.fanqiehook") || it.className.contains("Xposed") }
-            .take(6)
-            .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
     }
 
     private companion object {

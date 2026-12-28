@@ -9,27 +9,7 @@ import java.io.File
 import java.lang.reflect.Method
 import org.json.JSONObject
 
-/**
- * 激励视频 / 金币发奖全链观测（对应方案 N7 的实验分支，也是「激励秒领」的判定工具）。
- *
- * 74532 上这条链是五跳，每一跳都能挂：
- *
- *   1. `com.ss.android.excitingvideo.IRewardCompleteListener.onRewardComplete(int, RewardCompleteParams)`
- *        —— SDK 认为「看够了」，把 watchTime / inspireTime 交给宿主
- *   2. `com.dragon.read.ad.exciting.video.inspire.impl.NovelRewardAdDependImpl#getReward(String, JSONObject, ls1.e)`
- *        —— 宿主把 SDK 给的 token 转给任务服务
- *   3. `com.dragon.read.component.NsCommonDependImpl#getReward` → `ITaskService#getReward`
- *   4. `com.dragon.read.component.biz.impl.service.TaskServiceImpl#getReward` → `com.dragon.read.polaris.audio.p#c`
- *   5. `com.bytedance.ug.sdk.luckyhost.api.api.ILuckyCatService#getReward(String, JSONObject, n12.h)`
- *        —— 实现类 `s72.b`，真正发请求给 LuckyCat 服务端；回调 `n12.h.onSuccess(JSONObject)` /
- *        `onFailed(int, String)`，宿主侧实现是 `NovelRewardAdDependImpl$b`
- *
- * 为什么观测而不是直接改：发奖是**服务端判断题**。客户端提前触发回调只会拿到服务端的拒绝码，
- * 金币不会增加（v0.7.0 的「激励秒领」正是这样失败的）。要先拿到真实 token / 真实回调码，
- * 才能判断「秒领」到底卡在哪一跳。
- *
- * 输出：<dataDir>/cache/fanqiehook.reward.jsonl，每行一个事件。
- */
+/** 仅记录激励事件和数字指标。禁止将任务标识、回调正文和错误消息写入日志。 */
 class RewardHooks(
     private val hooks: HookManager,
     private val resolver: ClassResolver,
@@ -55,19 +35,13 @@ class RewardHooks(
         installCompleteListener()
     }
 
-    // ── 2. 宿主把 token 交给任务服务 ───────────────────────────────────────
     //
     // 参数里的第三个是混淆接口 `ls1.e`（回调），签名不能硬写，所以按
     // 「名字 = getReward 且参数个数 = 3」定位；该类只有这一个 getReward。
     private fun installGetReward() {
         val m = methodByNameAndArity(depend, "getReward", 3)
         hooks.install(id = "reward:getReward", method = m, deoptimize = true) { chain ->
-            val token = chain.args.getOrNull(0) as? String
-            val json = chain.args.getOrNull(1) as? JSONObject
-            if (json != null) {
-                log.info("reward getReward: taskKey=${token?.take(48)} jsonKeys=${keysOf(json)}")
-                append("getReward", token, json, null)
-            }
+            record("getReward")
             chain.proceed()
         }
     }
@@ -83,9 +57,7 @@ class RewardHooks(
             cls.getDeclaredMethod("onSuccess", JSONObject::class.java).apply { isAccessible = true }
         }.getOrNull()
         hooks.install(id = "reward:onSuccess", method = onSuccess, deoptimize = true) { chain ->
-            val j = chain.args.getOrNull(0) as? JSONObject
-            log.info("reward onSuccess: ${j?.toString()?.take(400)}")
-            append("onSuccess", null, j, null)
+            record("onSuccess")
             chain.proceed()
         }
         val onFailed = runCatching {
@@ -94,10 +66,7 @@ class RewardHooks(
             ).apply { isAccessible = true }
         }.getOrNull()
         hooks.install(id = "reward:onFailed", method = onFailed, deoptimize = true) { chain ->
-            val code = chain.args.getOrNull(0)
-            val msg = chain.args.getOrNull(1) as? String
-            log.info("reward onFailed: code=$code msg=${msg?.take(300)}")
-            append("onFailed", null, null, "code=$code msg=${msg?.take(200)}")
+            record("onFailed", code = chain.args.getOrNull(0) as? Int)
             chain.proceed()
         }
     }
@@ -117,9 +86,7 @@ class RewardHooks(
         }
         val m = methodByNameAndArity(cls.name, "getReward", 3)
         hooks.install(id = "reward:luckycat", method = m, deoptimize = true) { chain ->
-            val token = chain.args.getOrNull(0) as? String
-            val json = chain.args.getOrNull(1) as? JSONObject
-            log.info("reward luckycat: taskKey=${token?.take(48)} jsonKeys=${json?.let { keysOf(it) }}")
+            record("dispatch")
             chain.proceed()
         }
     }
@@ -133,7 +100,7 @@ class RewardHooks(
             }.getOrNull() ?: continue
             hooks.install(id = "reward:$name", method = m, deoptimize = false) { chain ->
                 val v = chain.proceed()
-                log.info("reward params: $name=$v")
+                if (v is Number) log.info("reward params: $name=$v")
                 v
             }
         }
@@ -163,8 +130,7 @@ class RewardHooks(
                 val it2 = runCatching {
                     p?.javaClass?.getDeclaredMethod("getInspireTime")?.apply { isAccessible = true }?.invoke(p)
                 }.getOrNull()
-                log.info("reward complete: watchTime=$wt inspireTime=$it2 via ${cls.name}")
-                append("complete", null, null, "watch=$wt inspire=$it2")
+                record("complete", watch = wt as? Number, inspire = it2 as? Number)
                 chain.proceed()
             }
         }
@@ -182,23 +148,16 @@ class RewardHooks(
         return cands[0].apply { isAccessible = true }
     }
 
-    private fun keysOf(j: JSONObject): String =
-        j.keys().asSequence().take(24).joinToString(",")
-
-    private fun append(kind: String, token: String?, json: JSONObject?, note: String?) {
+    private fun record(kind: String, code: Int? = null, watch: Number? = null, inspire: Number? = null) {
+        log.info("reward event=$kind code=$code")
         val f = outFile ?: return
         runCatching {
+            val event = JSONObject().put("t", System.currentTimeMillis()).put("kind", kind)
+            if (code != null) event.put("code", code)
+            if (watch != null) event.put("watch", watch.toLong())
+            if (inspire != null) event.put("inspire", inspire.toLong())
             f.parentFile?.mkdirs()
-            f.appendText(
-                buildString {
-                    append("{\"t\":").append(System.currentTimeMillis())
-                    append(",\"kind\":\"").append(kind).append('"')
-                    if (token != null) append(",\"taskKey\":\"").append(token.replace("\"", "")).append('"')
-                    if (json != null) append(",\"json\":").append(json.toString().replace("\n", " ").take(1200))
-                    if (note != null) append(",\"note\":\"").append(note.replace("\"", "'")).append('"')
-                    append("}\n")
-                }
-            )
-        }.onFailure { log.warn("reward dump write failed: ${it.javaClass.simpleName}") }
+            f.appendText(event.toString() + "\n")
+        }.onFailure { log.warn("reward dump write failed") }
     }
 }

@@ -19,54 +19,48 @@ class AdHooks(
     private val positionLogCounts = ConcurrentHashMap<String, Int>()
 
     fun installAll() {
-        val splashOn = flags.enabled(ModuleConfig.AD_SPLASH_TOPVIEW)
-        val bookmallOn = flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)
-        val readerOn = flags.enabled(ModuleConfig.AD_READER)
-        val audioOn = flags.enabled(ModuleConfig.AD_AUDIO_COMIC)
-        val seriesOn = flags.enabled(ModuleConfig.AD_SHORT_SERIES)
-
-        if (readerOn) {
+        val policy = AdPositionPolicy(
+            splash = flags.enabled(ModuleConfig.AD_SPLASH_TOPVIEW),
+            bookmall = flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN),
+            reader = flags.enabled(ModuleConfig.AD_READER),
+            audio = flags.enabled(ModuleConfig.AD_AUDIO_COMIC),
+            series = flags.enabled(ModuleConfig.AD_SHORT_SERIES),
+            blockAll = flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL),
+            rewards = PRESERVED_POSITIONS,
+        )
+        val hideTrial = flags.enabled(ModuleConfig.VIP_HIDE_TRIAL)
+        if (hideTrial) installTrialPromotions()
+        if (policy.reader) {
             installReaderHooks()
             installReaderAdManagerHooks()
-            installInspireAdHooks()
             installReaderTopView()
             installReaderShortSeriesBannerHook()
         }
-        if (splashOn) {
+        if (policy.splash) {
             installTopViewHooks()
             installSplashAdHooks()
             installExperimentalSplashHook()
         }
-        if (bookmallOn) {
+        if (policy.bookmall) {
             installFullScreenDependGate()
             installActivityScreenAdManagers()
         }
-        if (seriesOn) {
+        if (policy.series) {
             installSeriesPauseHooks()
             installShortSeriesAdHooks()
         }
-        if (audioOn) {
+        if (policy.audio) {
             installAudioAdHooks()
         }
-        val blockAll = flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL)
-        if (readerOn || splashOn || bookmallOn || audioOn || seriesOn || blockAll) {
-            installPositionFilter(AdPositionPolicy(
-                splash = splashOn, bookmall = bookmallOn, reader = readerOn,
-                audio = audioOn, series = seriesOn, blockAll = blockAll, rewards = PRESERVED_POSITIONS,
-            ))
+        if (policy.reader || policy.splash || policy.bookmall || policy.audio || policy.series) {
+            installPositionFilter(policy)
         }
         if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) {
             installSeriesGuideHook()
         }
 
-        installExtendedAdHooks(
-            splashOn = splashOn,
-            bookmallOn = bookmallOn,
-            readerOn = readerOn,
-            audioOn = audioOn,
-            seriesOn = seriesOn,
-        )
-        installPopupAdInterceptor()
+        installExtendedAdHooks(policy)
+        installPopupAdInterceptor(policy.bookmall, hideTrial)
     }
 
 
@@ -341,19 +335,9 @@ class AdHooks(
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // 7. Inspire / reward hooks
-    //
-    //   These methods live on NsAdImpl and control whether an "inspire"-style ad surfaces.
-    //   We DO NOT blanket-disable them (reward/coin flows rely on them); we only force the
-    //   passive "isXxxAvailable" flags to false so the entry-point UI hides the slot.
-    //
-    //   If a method name turns out not to exist on NsAdImpl in a future version, [resolver.findMethod]
-    //   returns null and [HookManager.replaceBooleanFalse] logs a WARN. No silent skip.
-    // ─────────────────────────────────────────────────────────────────────────
-
-    private fun installInspireAdHooks() {
+    // 免广推广独立于阅读器广告、全拦截和电商弹窗。
+    private fun installTrialPromotions() {
         val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
-
         // Hide the "no-ad gift" UI banner. Does NOT disable user-initiated rewards.
         hooks.replaceBooleanTrue(
             id = "inspire-disable-ad-gift",
@@ -361,11 +345,36 @@ class AdHooks(
             method = resolver.findMethod(nsAd, "disableAdGift"),
         )
 
-        // Disable banner dismiss animation, which is purely cosmetic and tightly bound to ad UX.
-        hooks.replaceBooleanTrue(
-            id = "inspire-disable-banner-dismiss-anim",
+        hooks.install(
+            id = "reader-inspire-noads-dialog-noop",
+            requireVoid = true,
+            method = resolver.findMethod(
+                nsAd,
+                "tryShow",
+                "com.dragon.read.component.biz.interfaces.NsReaderActivity",
+                "com.dragon.reader.lib.parserlevel.model.page.IDragonPage"
+            ),
             deoptimize = true,
-            method = resolver.findMethod(nsAd, "disableBannerDismissAnimation"),
+            body = { /* no-op: suppress InspireNoAdsDialog */ },
+        )
+        hooks.install(
+            id = "reader-flow-tips-noop",
+            requireVoid = true,
+            method = resolver.findMethod(
+                nsAd,
+                "tryStartReaderFlowTips",
+                "com.dragon.read.component.biz.interfaces.NsReaderActivity"
+            ),
+            deoptimize = true,
+            body = { /* no-op: suppress '立即免广' flow tips */ },
+        )
+        hooks.replaceBooleanFalse(
+            id = "exp-douyin-auth-free-ad-dialog",
+            method = resolver.findNoArgBooleanGetterReadingField(
+                "com.dragon.read.reader.ad.experiment.ExperimentUtil", "douyinAuthFreeAdDialogEnable"
+            ),
+            deoptimize = true,
+            knownMissingOnMiss = true,
         )
     }
 
@@ -705,25 +714,19 @@ class AdHooks(
     //     - KMP ScreenAd（书城全屏/插屏广告，绕过旧 IActivityScreenAdManager）
     //     - 品牌 TopView 展示入口 & 摇一摇开屏
     //     - 阅读器底部 Banner、动态插入流广告、文内触碰广告、漫画/中插广告、
-    //       本地书广告、离线假广告、看广告免广弹窗与「立即免广」浮条、下载挽留广告弹窗
+    //       本地书广告、离线假广告、下载挽留广告弹窗
     //     - 书城 Banner 广告占位（IBookMallAdMgr）与信息流推荐广告（FeedDrawAdManager）
     //     - 短剧完播贴片广告（PlayEndPatchAdServiceImpl）与短剧 Banner 依赖闸门
     //     - 听书广告深层闸门（AudioAdManager）
     // ─────────────────────────────────────────────────────────────────────────
 
-    private fun installExtendedAdHooks(
-        splashOn: Boolean,
-        bookmallOn: Boolean,
-        readerOn: Boolean,
-        audioOn: Boolean,
-        seriesOn: Boolean,
-    ) {
+    private fun installExtendedAdHooks(policy: AdPositionPolicy) {
         val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
         val nsAdDepend = "com.dragon.read.component.NsAdDependImpl"
         val expUtil = "com.dragon.read.reader.ad.experiment.ExperimentUtil"
 
         // ── 14a. KMP ScreenAd（新插屏/书城全屏广告）─────────────────────────
-        if (bookmallOn) {
+        if (policy.bookmall) {
             hooks.replaceBooleanFalse(
                 id = "kmp-screen-ad-enabled",
                 method = resolver.findMethod(nsAd, "isScreenAdKmpEnabled"),
@@ -749,7 +752,7 @@ class AdHooks(
         }
 
         // ── 14b. TopView 展示兜底 & 开屏摇一摇 ──────────────────────────────
-        if (splashOn) {
+        if (policy.splash) {
             hooks.replaceBooleanFalse(
                 id = "brand-topview-show-main",
                 method = resolver.findMethod(
@@ -764,8 +767,14 @@ class AdHooks(
             )
         }
 
-        // ── 14c. 阅读器 Banner / 免广弹窗 / 中插 / 动态流 / 离线假广告 / 本地书 ──
-        if (readerOn) {
+        // ── 14c. 阅读器 Banner / 中插 / 动态流 / 离线假广告 / 本地书 ──
+        if (policy.reader) {
+            // Disable banner dismiss animation, which is purely cosmetic and tightly bound to ad UX.
+            hooks.replaceBooleanTrue(
+                id = "inspire-disable-banner-dismiss-anim",
+                deoptimize = true,
+                method = resolver.findMethod(nsAd, "disableBannerDismissAnimation"),
+            )
             hooks.replaceBooleanTrue(
                 id = "reader-suppress-banner",
                 method = resolver.findMethod(
@@ -835,29 +844,6 @@ class AdHooks(
                 ),
                 deoptimize = true,
                 knownMissingOnMiss = true,
-            )
-            hooks.install(
-                id = "reader-inspire-noads-dialog-noop",
-                requireVoid = true,
-                method = resolver.findMethod(
-                    nsAd,
-                    "tryShow",
-                    "com.dragon.read.component.biz.interfaces.NsReaderActivity",
-                    "com.dragon.reader.lib.parserlevel.model.page.IDragonPage"
-                ),
-                deoptimize = true,
-                body = { /* no-op: suppress InspireNoAdsDialog */ },
-            )
-            hooks.install(
-                id = "reader-flow-tips-noop",
-                requireVoid = true,
-                method = resolver.findMethod(
-                    nsAd,
-                    "tryStartReaderFlowTips",
-                    "com.dragon.read.component.biz.interfaces.NsReaderActivity"
-                ),
-                deoptimize = true,
-                body = { /* no-op: suppress '立即免广' flow tips */ },
             )
             hooks.replaceBooleanFalse(
                 id = "download-ad-dialog",
@@ -936,7 +922,6 @@ class AdHooks(
                 "exp-content-in-touch-ad" to "enableContentInTouchAd",
                 "exp-innovation-ad" to "innovationAdSwitch",
                 "exp-chapter-end-ec-center" to "chapterEndEcCenterSwitch",
-                "exp-douyin-auth-free-ad-dialog" to "douyinAuthFreeAdDialogEnable",
             ).forEach { (id, fieldName) ->
                 hooks.replaceBooleanFalse(
                     id = id,
@@ -948,7 +933,7 @@ class AdHooks(
         }
 
         // ── 14d. 书城 Banner 广告占位 & 推荐流广告（IBookMallAdMgr / FeedDrawAdManager）──
-        if (bookmallOn) {
+        if (policy.bookmall) {
             val bookMallImpls = resolver.findClassImplementingInterface(
                 "com.dragon.read.ad.bookmall.IBookMallAdMgr"
             )
@@ -992,7 +977,7 @@ class AdHooks(
         }
 
         // ── 14f. 短剧完播贴片 & 短剧 Banner 请求闸门 & 进度条/推荐流广告 ────────
-        if (seriesOn) {
+        if (policy.series) {
             hooks.replaceBooleanFalse(
                 id = "nsad-enable-progress-ad",
                 method = resolver.findMethod(nsAd, "enableProgressAd"),
@@ -1034,7 +1019,7 @@ class AdHooks(
         }
 
         // ── 14g. 听书广告深层闸门 ──────────────────────────────
-        if (audioOn) {
+        if (policy.audio) {
             hooks.replaceBooleanFalse(
                 id = "nsad-enable-sdk-patch-ad",
                 method = resolver.findMethod(nsAd, "enableSdkPatchAd"),
@@ -1091,16 +1076,13 @@ class AdHooks(
     // 15. 统一弹窗队列广告/推广拦截（PopProxy，按设置页分类开关动态拼装名单）
     // ─────────────────────────────────────────────────────────────────────────
 
-    private fun installPopupAdInterceptor() {
+    private fun installPopupAdInterceptor(bookmall: Boolean, hideTrial: Boolean) {
         val blockedPopIds = buildSet {
-            if (flags.enabled(ModuleConfig.VIP_HIDE_TRIAL)) {
-                add("vip_on_trail_dialog")
-                add("read_book_without_ad_privilege_dialog")
-            }
+            if (hideTrial) addAll(POP_TRIAL_IDS)
             if (flags.enabled(ModuleConfig.POP_BLOCK_UPDATE)) addAll(POP_UPDATE_IDS)
             if (flags.enabled(ModuleConfig.POP_BLOCK_SYSTEM_GUIDE)) addAll(POP_SYSTEM_GUIDE_IDS)
             if (flags.enabled(ModuleConfig.POP_BLOCK_WELFARE_BANNER)) addAll(POP_WELFARE_BANNER_IDS)
-            if (flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)) add("bookmall_ad_popup")
+            if (bookmall) add("bookmall_ad_popup")
             if (flags.enabled(ModuleConfig.POP_BLOCK_ECOM_AD)) addAll(POP_ECOM_AD_IDS)
             if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) add("series_guide_bottom_banner")
             if (flags.enabled(ModuleConfig.UI_SEARCH_PURIFY)) add("search_ai_entrance_toast_guide")
@@ -1201,11 +1183,16 @@ class AdHooks(
             "play_games_guide_tips",
         )
 
-        val POP_ECOM_AD_IDS = setOf(
+        val POP_TRIAL_IDS = setOf(
+            "vip_on_trail_dialog",
+            "read_book_without_ad_privilege_dialog",
             "watch_video_for_no_ad_dialog",
-            "not_standard_ad_dialog",
             "ad_free_guide",
             "ad_free_signin_top_banner",
+        )
+
+        val POP_ECOM_AD_IDS = setOf(
+            "not_standard_ad_dialog",
             "bookmall_ecom_popup",
             "bookmall_promotion_ecom_popup",
             "bookmall_ecom_auth_guidance",

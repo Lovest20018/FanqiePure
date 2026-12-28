@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.lovest20018.fanqiehook"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "1.0.6"
+        versionCode = 107
+        versionName = "1.0.7"
 
         // 番茄小说 APK 仅打包 arm64-v8a，DexKit 的 libdexkit.so 在宿主进程内加载只需 arm64-v8a。
         ndk {

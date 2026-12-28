@@ -2,14 +2,21 @@ package io.github.lovest20018.fanqiehook.hooks
 
 /** 每个广告位只属于一个分组。未知位与主动激励只受全拦截开关影响。 */
 internal class AdPositionPolicy(
-    private val splash: Boolean,
-    private val bookmall: Boolean,
-    private val reader: Boolean,
-    private val audio: Boolean,
-    private val series: Boolean,
-    private val blockAll: Boolean,
+    splash: Boolean,
+    bookmall: Boolean,
+    reader: Boolean,
+    audio: Boolean,
+    series: Boolean,
+    val blockAll: Boolean,
     private val rewards: Set<String>,
 ) {
+    // 只在计算有效状态时应用总开关，不覆盖单项偏好。
+    val splash = blockAll || splash
+    val bookmall = blockAll || bookmall
+    val reader = blockAll || reader
+    val audio = blockAll || audio
+    val series = blockAll || series
+
     fun blocks(position: String): Boolean = when {
         blockAll -> true
         position in rewards -> false

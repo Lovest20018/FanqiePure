@@ -55,6 +55,10 @@ object ModuleConfig {
     const val ADV_REWARD_TRACE = "adv_reward_trace"
     const val ADV_NET_AUDIT = "adv_net_audit"
 
+    val AD_CATEGORIES = setOf(
+        AD_SPLASH_TOPVIEW, AD_BOOKMALL_SCREEN, AD_READER, AD_AUDIO_COMIC, AD_SHORT_SERIES
+    )
+
     val DEFAULTS: Map<String, Boolean> = linkedMapOf(
         // 核心去广告（默认全开，主动激励/金币广告默认保留）
         AD_SPLASH_TOPVIEW to true,

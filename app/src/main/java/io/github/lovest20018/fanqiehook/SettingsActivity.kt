@@ -2,10 +2,7 @@ package io.github.lovest20018.fanqiehook
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
-import android.content.ComponentName
 import android.content.Intent
-import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -45,8 +42,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
     )
 
     private val prefRows = mutableListOf<PrefRow>()
-    private var preferences: SharedPreferences? = null
-    private var activeService: XposedService? = null
+    private val settingsApp get() = application as ModuleSettingsApp
     private var rendering = false
     private var darkMode = false
 
@@ -55,6 +51,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
     private lateinit var statusTitle: TextView
     private lateinit var statusHint: TextView
     private lateinit var hideLauncherSwitch: Switch
+    private lateinit var launcherRow: View
     private lateinit var resetButton: View
 
     // Palette
@@ -116,8 +113,8 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ),
                     ItemSpec(
                         ModuleConfig.AD_READER,
-                        "本地阅读免广",
-                        "过滤阅读器 TopView、底部横幅、章节中插和自然流广告，不改变会员权益"
+                        "阅读器广告（本地与在线）",
+                        "过滤阅读器 TopView、横幅、中插和自然流广告。免广提示在「VIP 推广净化」中设置"
                     ),
                     ItemSpec(
                         ModuleConfig.AD_AUDIO_COMIC,
@@ -131,8 +128,8 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ),
                     ItemSpec(
                         ModuleConfig.AD_BLOCK_REWARD_ALL,
-                        "彻底零广告（连同激励/金币位一起拦截）",
-                        "关闭时保留「看视频得金币 / 催更 / 解锁」主动入口；开启后所有广告位一律拦截"
+                        "全部广告拦截（含激励和金币广告）",
+                        "开启后接管上方五项，并拦截未知和激励广告位，可能影响视频解锁。关闭后恢复原选择"
                     ),
                 )
             )
@@ -194,8 +191,8 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ),
                     ItemSpec(
                         ModuleConfig.POP_BLOCK_ECOM_AD,
-                        "屏蔽商业化 / 电商 / 免广诱导弹窗",
-                        "拦截电商营销、看视频免广弹窗与退出挽留弹窗"
+                        "屏蔽商业化与电商弹窗",
+                        "拦截电商营销、优惠券和退出挽留弹窗"
                     ),
                 )
             )
@@ -257,8 +254,8 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                 listOf(
                     ItemSpec(
                         ModuleConfig.VIP_HIDE_TRIAL,
-                        "隐藏 VIP 试用与免广推广弹窗",
-                        "仅隐藏推广，不改变账号会员身份或付费权限"
+                        "隐藏 VIP 试用与免广推广",
+                        "隐藏试用、看视频免广和阅读器「立即免广」等提示，不改变会员权益"
                     ),
                     ItemSpec(
                         ModuleConfig.VIP_HIDE_AUDIO_DIALOG,
@@ -315,38 +312,43 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
 
     override fun onStart() {
         super.onStart()
-        (application as ModuleSettingsApp).observe(this)
+        settingsApp.observe(this)
     }
 
     override fun onStop() {
-        (application as ModuleSettingsApp).observe(null)
+        settingsApp.observe(null)
         super.onStop()
     }
 
-    override fun onServiceStateChanged(service: XposedService?, preferences: SharedPreferences?) {
-        this.activeService = service
-        this.preferences = preferences
-        renderState()
+    override fun onServiceStateChanged(service: XposedService?, values: Map<String, Boolean>?, saving: Boolean) {
+        val connected = values != null
+        renderConnectionStatus(connected, service)
+        if (saving) statusHint.text = "正在保存设置…"
+        val state = values ?: ModuleConfig.DEFAULTS
+        val all = state[ModuleConfig.AD_BLOCK_REWARD_ALL] == true
+        rendering = true
+        try {
+            for (row in prefRows) {
+                val managed = all && row.key in ModuleConfig.AD_CATEGORIES
+                val editable = connected && !saving && !managed
+                row.switchView.isChecked = managed || state[row.key] == true
+                row.switchView.isEnabled = editable
+                row.rowView.isEnabled = editable
+                row.rowView.alpha = if (connected && !managed) 1f else 0.52f
+            }
+            resetButton.isEnabled = connected && !saving
+            resetButton.alpha = if (connected) 1f else 0.52f
+            refreshLauncher(saving)
+        } finally {
+            rendering = false
+        }
     }
 
-    private fun renderState() {
-        val prefs = preferences
-        val connected = prefs != null
-        renderConnectionStatus(connected, activeService)
-
-        rendering = true
-        for (row in prefRows) {
-            val value = prefs?.getBoolean(row.key, ModuleConfig.defaultOf(row.key))
-                ?: ModuleConfig.defaultOf(row.key)
-            row.switchView.isChecked = value
-            row.switchView.isEnabled = connected
-            row.rowView.isEnabled = connected
-            row.rowView.alpha = if (connected) 1f else 0.52f
-        }
-        resetButton.isEnabled = connected
-        resetButton.alpha = if (connected) 1f else 0.52f
-        hideLauncherSwitch.isChecked = isLauncherIconHidden()
-        rendering = false
+    private fun refreshLauncher(saving: Boolean) {
+        val hidden = runCatching { LauncherIcon.isHidden(this) }.getOrNull()
+        if (hidden != null) hideLauncherSwitch.isChecked = hidden
+        hideLauncherSwitch.isEnabled = hidden != null && !saving
+        launcherRow.isEnabled = hideLauncherSwitch.isEnabled
     }
 
     private fun renderConnectionStatus(connected: Boolean, service: XposedService?) {
@@ -362,12 +364,12 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
             }.getOrDefault("LSPosed API 102")
             statusTitle.text = "已激活 · $fw"
             statusTitle.setTextColor(0xFFDCFCE7.toInt())
-            statusHint.text = "修改开关会自动同步；强停并重新打开番茄小说后全部生效。"
+            statusHint.text = "保存后请强停并重新打开番茄小说。桌面图标设置立即生效。"
         } else {
             pillBg.setColor(0x33F59E0B)
             pillBg.setStroke(dp(1), 0x66F59E0B)
             dotBg.setColor(0xFFFBBF24.toInt())
-            statusTitle.text = "未检测到 LSPosed 服务"
+            statusTitle.text = if (service == null) "未检测到 LSPosed 服务" else "无法读取模块设置"
             statusTitle.setTextColor(0xFFFEF3C7.toInt())
             statusHint.text = "请先在 LSPosed 管理器中启用「番茄净化」并勾选作用域「番茄小说」，然后重新打开本页。"
         }
@@ -513,7 +515,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
             setPadding(0, dp(12), 0, 0)
         }
 
-        val appInfoBtn = createActionChip("强停 / 重启番茄") {
+        val appInfoBtn = createActionChip("打开番茄应用信息") {
             openTargetAppSettings()
         }
         resetButton = createActionChip("恢复默认设置") {
@@ -578,7 +580,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
             ItemSpec(
                 ModuleConfig.ADV_LOG_EXEC,
                 "记录宿主环境探测命令",
-                "命中 getprop / proc / su 等探测命令时写入日志"
+                "仅记录命中次数，不记录命令内容或调用栈"
             ),
             ItemSpec(
                 ModuleConfig.ADV_BLOCK_EXEC,
@@ -588,17 +590,17 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
             ItemSpec(
                 ModuleConfig.ADV_AUDIT_HITS,
                 "开启 Hook 命中审计日志",
-                "记录各条规则实际触发次数，便于排查偶发漏广告"
+                "按规则统计调用次数，日志限频输出。调用次数不代表拦截成功次数"
             ),
             ItemSpec(
                 ModuleConfig.ADV_REWARD_TRACE,
                 "开启激励链追踪日志",
-                "只读记录激励发奖回调到 cache/fanqiehook.reward.jsonl"
+                "仅记录事件、时长和错误码，不保存任务标识或回调正文"
             ),
             ItemSpec(
                 ModuleConfig.ADV_NET_AUDIT,
-                "开启网络 URL 审计",
-                "只读记录广告与任务接口 URL 到 cache/fanqiehook.net.jsonl"
+                "开启网络请求分类日志",
+                "仅记录广告和任务等请求的类别与次数，不保存网址或查询参数"
             ),
         )
         items.forEachIndexed { index, item ->
@@ -612,12 +614,21 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
         card.addView(createDivider())
         val launcherSwitch = createStyledSwitch()
         hideLauncherSwitch = launcherSwitch
-        launcherSwitch.isChecked = isLauncherIconHidden()
         launcherSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (rendering) return@setOnCheckedChangeListener
-            setLauncherIconHidden(isChecked)
+            val message = runCatching {
+                LauncherIcon.setHidden(this, isChecked)
+                if (isChecked) "已隐藏桌面图标，可从 LSPosed 模块页进入" else "已恢复桌面图标"
+            }.getOrDefault("桌面图标设置失败，请重试")
+            rendering = true
+            try {
+                refreshLauncher(false)
+            } finally {
+                rendering = false
+            }
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         }
-        val launcherRow = buildGenericSwitchRow(
+        launcherRow = buildGenericSwitchRow(
             title = "隐藏桌面图标",
             summary = "隐藏后仅从 LSPosed 管理器模块页点击进入本设置页",
             switchView = launcherSwitch
@@ -658,12 +669,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
         val sw = createStyledSwitch()
         sw.setOnCheckedChangeListener { _, isChecked ->
             if (rendering) return@setOnCheckedChangeListener
-            val prefs = preferences ?: return@setOnCheckedChangeListener
-            runCatching {
-                prefs.edit().putBoolean(spec.key, isChecked).apply()
-            }.onFailure {
-                Toast.makeText(this, "保存失败：${it.message}", Toast.LENGTH_SHORT).show()
-            }
+            settingsApp.save(mapOf(spec.key to isChecked))
         }
         val row = buildGenericSwitchRow(spec.title, spec.summary, sw)
         return PrefRow(spec.key, sw, row)
@@ -795,18 +801,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
     }
 
     private fun resetAllPreferences() {
-        val prefs = preferences ?: return
-        runCatching {
-            val editor = prefs.edit()
-            for ((key, value) in ModuleConfig.DEFAULTS) {
-                editor.putBoolean(key, value)
-            }
-            editor.apply()
-            renderState()
-            Toast.makeText(this, "已恢复默认设置，请重启番茄小说", Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            Toast.makeText(this, "重置失败：${it.message}", Toast.LENGTH_SHORT).show()
-        }
+        settingsApp.save(ModuleConfig.DEFAULTS, reset = true)
     }
 
     private fun openTargetAppSettings() {
@@ -826,27 +821,6 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "无法打开链接", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    private fun isLauncherIconHidden(): Boolean {
-        val comp = ComponentName(this, "$packageName.LauncherAlias")
-        val state = packageManager.getComponentEnabledSetting(comp)
-        return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-    }
-
-    private fun setLauncherIconHidden(hidden: Boolean) {
-        val comp = ComponentName(this, "$packageName.LauncherAlias")
-        val newState = if (hidden) {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        }
-        packageManager.setComponentEnabledSetting(comp, newState, PackageManager.DONT_KILL_APP)
-        Toast.makeText(
-            this,
-            if (hidden) "已隐藏桌面图标，可从 LSPosed 模块页进入" else "已恢复桌面图标",
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     @Suppress("DEPRECATION")
