@@ -9,6 +9,12 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.apk
+*.keystore
+*.jks
+*.p12
+*.pass
+SIGNING_KEY_BASE64.txt
+github-secrets.txt
 *.aab
 *.ap_
 *.dex

@@ -36,12 +36,15 @@ object ModuleConfig {
     const val UI_BOOKSHELF_FEED = "ui_bookshelf_feed"
     const val UI_BOOKMALL_PENDANT = "ui_bookmall_pendant"
     const val UI_MINE_PURIFY = "ui_mine_purify"
+    const val UI_GOLD_COIN_PENDANT = "ui_gold_coin_pendant"
     const val UI_MINE_FEED = "ui_mine_feed"
     const val UI_SEARCH_PURIFY = "ui_search_purify"
     const val UI_READER_NON_READING = "ui_reader_non_reading"
 
-    // ── 5. 客户端会员与特权 ──────────────────────────────────────────────────
-    const val VIP_CLIENT_UNLOCK = "vip_client_unlock"
+    // ── 5. VIP 推广净化 ──────────────────────────────────────────────────
+    const val VIP_HIDE_TRIAL = "vip_hide_trial"
+    const val VIP_HIDE_AUDIO_DIALOG = "vip_hide_audio_dialog"
+    const val VIP_HIDE_COMIC_DIALOG = "vip_hide_comic_dialog"
     const val VIP_HIDE_ENTRANCE = "vip_hide_entrance"
 
     // ── 6. 高级与调试 ────────────────────────────────────────────────────────
@@ -62,7 +65,7 @@ object ModuleConfig {
         AD_BLOCK_REWARD_ALL to false,
 
         // 底部导航栏精简
-        TAB_HIDE_WELFARE to false,
+        TAB_HIDE_WELFARE to true,
         TAB_HIDE_SERIES to false,
         TAB_HIDE_MALL to true,
         TAB_HIDE_COMMUNITY to false,
@@ -76,15 +79,18 @@ object ModuleConfig {
 
         // 非阅读页面元素净化
         UI_BOOKSHELF_BANNER to true,
-        UI_BOOKSHELF_FEED to false,
+        UI_BOOKSHELF_FEED to true,
         UI_BOOKMALL_PENDANT to true,
         UI_MINE_PURIFY to true,
+        UI_GOLD_COIN_PENDANT to true,
         UI_MINE_FEED to false,
         UI_SEARCH_PURIFY to true,
         UI_READER_NON_READING to true,
 
-        // 客户端特权
-        VIP_CLIENT_UNLOCK to true,
+        // VIP 推广净化
+        VIP_HIDE_TRIAL to false,
+        VIP_HIDE_AUDIO_DIALOG to false,
+        VIP_HIDE_COMIC_DIALOG to false,
         VIP_HIDE_ENTRANCE to true,
 
         // 高级与调试

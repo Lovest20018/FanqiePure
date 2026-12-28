@@ -5,6 +5,7 @@ import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
  * Centralised hook installation with consistent error handling, hot-reload-safe identity,
@@ -243,6 +244,11 @@ class HookManager(
         body: (Chain) -> Any?
     ): HookHandle? {
         return try {
+            // 在反优化前排除无 Java 实现的方法，保留可定位的跳过记录。
+            if (Modifier.isNative(method.modifiers) || Modifier.isAbstract(method.modifiers)) {
+                return noteSkip(id, "native or abstract: ${method.declaringClass.name}#${method.name}")
+            }
+            val isVoid = method.returnType == java.lang.Void.TYPE
             if (deoptimize) {
                 // Force callers to not inline the callee, so the hook can take effect.
                 runCatching { module.deoptimize(method) }
@@ -253,7 +259,8 @@ class HookManager(
                 .setExceptionMode(io.github.libxposed.api.XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(Hooker { chain ->
                     auditHit(id)
-                    body(chain)
+                    val result = body(chain)
+                    if (isVoid) null else result
                 })
             installed += handle
             installedIds += id

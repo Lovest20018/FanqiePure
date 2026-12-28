@@ -22,38 +22,40 @@ class AdHooks(
         val splashOn = flags.enabled(ModuleConfig.AD_SPLASH_TOPVIEW)
         val bookmallOn = flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)
         val readerOn = flags.enabled(ModuleConfig.AD_READER)
-        val audioComicOn = flags.enabled(ModuleConfig.AD_AUDIO_COMIC)
+        val audioOn = flags.enabled(ModuleConfig.AD_AUDIO_COMIC)
         val seriesOn = flags.enabled(ModuleConfig.AD_SHORT_SERIES)
 
         if (readerOn) {
             installReaderHooks()
             installReaderAdManagerHooks()
             installInspireAdHooks()
+            installReaderTopView()
+            installReaderShortSeriesBannerHook()
         }
         if (splashOn) {
             installTopViewHooks()
             installSplashAdHooks()
             installExperimentalSplashHook()
-            installFullScreenDependGate()
         }
         if (bookmallOn) {
+            installFullScreenDependGate()
             installActivityScreenAdManagers()
         }
         if (seriesOn) {
             installSeriesPauseHooks()
             installShortSeriesAdHooks()
         }
-        if (audioComicOn) {
+        if (audioOn) {
             installAudioAdHooks()
         }
-        if (splashOn || bookmallOn || readerOn || audioComicOn || seriesOn || flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL)) {
-            installPositionFilter()
-        }
-        if (flags.enabled(ModuleConfig.VIP_HIDE_ENTRANCE)) {
-            installVipEntranceHooks()
+        val blockAll = flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL)
+        if (readerOn || splashOn || bookmallOn || audioOn || seriesOn || blockAll) {
+            installPositionFilter(AdPositionPolicy(
+                splash = splashOn, bookmall = bookmallOn, reader = readerOn,
+                audio = audioOn, series = seriesOn, blockAll = blockAll, rewards = PRESERVED_POSITIONS,
+            ))
         }
         if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) {
-            installReaderShortSeriesBannerHook()
             installSeriesGuideHook()
         }
 
@@ -61,7 +63,7 @@ class AdHooks(
             splashOn = splashOn,
             bookmallOn = bookmallOn,
             readerOn = readerOn,
-            audioComicOn = audioComicOn,
+            audioOn = audioOn,
             seriesOn = seriesOn,
         )
         installPopupAdInterceptor()
@@ -192,7 +194,23 @@ class AdHooks(
                 "com.dragon.read.base.AbsActivity"
             ),
         )
+    }
 
+    private fun installReaderTopView() {
+        val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
+        hooks.install(
+            id = "brand-topview-reader-origin",
+            requireVoid = true,
+            method = resolver.findMethod(
+                nsAd,
+                "tryAddBrandSplashOriginAdForReader",
+                "String",
+                "com.dragon.reader.lib.ReaderClient",
+                "android.app.Activity"
+            ),
+            deoptimize = true,
+            body = { /* no-op */ },
+        )
         hooks.replaceBooleanFalse(
             id = "topview-reader",
             deoptimize = true,
@@ -248,9 +266,9 @@ class AdHooks(
     //   fails to initialise (logged WARN) or no impl class can be located.
     // ─────────────────────────────────────────────────────────────────────────
 
-    private fun installPositionFilter() {
+    private fun installPositionFilter(policy: AdPositionPolicy) {
         val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
-        installPositionFilterOn(nsAd)
+        installPositionFilterOn(nsAd, policy)
 
         val impls = resolver.findClassImplementingInterface(
             interfaceName = "com.dragon.read.ad.manager.NsAdConfigManagerApi",
@@ -262,12 +280,12 @@ class AdHooks(
         } else {
             for (cls in impls) {
                 if (cls.name == nsAd) continue
-                installPositionFilterOn(cls.name)
+                installPositionFilterOn(cls.name, policy)
             }
         }
     }
 
-    private fun installPositionFilterOn(className: String) {
+    private fun installPositionFilterOn(className: String, policy: AdPositionPolicy) {
         val method = resolver.findMethod(className, "checkAdAvailable", "String", "String")
         hooks.installBooleanFilter(
             id = "position-filter:$className",
@@ -288,63 +306,16 @@ class AdHooks(
             deoptimize = true,
             shouldBlock = { args ->
                 val position = (args.getOrNull(0) as? String).orEmpty()
-                val blockRewardAll = flags.enabled(ModuleConfig.AD_BLOCK_REWARD_ALL)
-                val reward = !blockRewardAll && position in PRESERVED_POSITIONS
+                if (!policy.blocks(position)) return@installBooleanFilter false
                 val hit = positionLogCounts.merge("$className|$position", 1, Int::plus) ?: 1
                 val shouldLog = hit <= POSITION_LOG_FIRST || hit % POSITION_LOG_EVERY == 0
 
-                if (reward) {
-                    if (shouldLog) {
-                        log.info(
-                            "allow reward ad position=$position source=${args.getOrNull(1)} " +
-                                "via $className.checkAdAvailable (hit=$hit)"
-                        )
-                    }
-                    false
-                } else {
-                    if (shouldLog) {
-                        val kind = when {
-                            position in PRESERVED_POSITIONS -> "reward-blocked"
-                            position in BLOCKED_POSITIONS -> "passive"
-                            else -> "unnamed"
-                        }
-                        log.info(
-                            "blocked ad position=$position source=${args.getOrNull(1)} " +
-                                "kind=$kind via $className.checkAdAvailable (hit=$hit)"
-                        )
-                    }
-                    true
+                if (shouldLog) {
+                    val kind = if (position in PRESERVED_POSITIONS) "reward-blocked" else "blocked"
+                    log.info("blocked ad position=$position kind=$kind via $className.checkAdAvailable (hit=$hit)")
                 }
+                true
             }
-        )
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // 5. VIP entrance hooks
-    //   NsVipImpl.canShowVipEntranceHere(VipEntrance)Z
-    //   NsVipImpl.canShowVipEntranceInAd()Z
-    //
-    //   Cosmetic only: hides VIP upsell entry points; does NOT touch entitlement data, VipInfoModel,
-    //   or any server-validated VIP flag.
-    // ─────────────────────────────────────────────────────────────────────────
-
-    private fun installVipEntranceHooks() {
-        val nsVip = "com.dragon.read.component.biz.impl.NsVipImpl"
-
-        hooks.replaceBooleanFalse(
-            id = "hide-vip-entrance",
-            deoptimize = true,
-            method = resolver.findMethod(
-                nsVip,
-                "canShowVipEntranceHere",
-                "com.dragon.read.component.biz.api.data.VipEntrance"
-            ),
-        )
-
-        hooks.replaceBooleanFalse(
-            id = "hide-vip-entrance-in-ad",
-            deoptimize = true,
-            method = resolver.findMethod(nsVip, "canShowVipEntranceInAd"),
         )
     }
 
@@ -435,7 +406,7 @@ class AdHooks(
     //   These two gates decide whether 听书 audio flow and audiobook patch slots are wired
     //   up to the ad SDK. The audio module uses its own position namespace, so in addition
     //   to these two switches the positions `audio_info_flow_ad` / `audio_patch_ad` are
-    //   listed in [BLOCKED_POSITIONS] as a second line of defence.
+    //   listed in [AdPositionPolicy] as a second line of defence.
     //   Forcing both to false cuts the audio-book ad pipeline at the entry point without
     //   touching reward / coin flows. Same resilience pattern as section 7 — if either
     //   method is renamed in a future build, [resolver.findMethod] returns null and the
@@ -737,14 +708,14 @@ class AdHooks(
     //       本地书广告、离线假广告、看广告免广弹窗与「立即免广」浮条、下载挽留广告弹窗
     //     - 书城 Banner 广告占位（IBookMallAdMgr）与信息流推荐广告（FeedDrawAdManager）
     //     - 短剧完播贴片广告（PlayEndPatchAdServiceImpl）与短剧 Banner 依赖闸门
-    //     - 听书广告深层闸门（AudioAdManager）与漫画广告依赖（NsComicAdDependImpl）
+    //     - 听书广告深层闸门（AudioAdManager）
     // ─────────────────────────────────────────────────────────────────────────
 
     private fun installExtendedAdHooks(
         splashOn: Boolean,
         bookmallOn: Boolean,
         readerOn: Boolean,
-        audioComicOn: Boolean,
+        audioOn: Boolean,
         seriesOn: Boolean,
     ) {
         val nsAd = "com.dragon.read.component.biz.impl.NsAdImpl"
@@ -785,19 +756,6 @@ class AdHooks(
                     nsAd, "showBrandTopViewIfNeed", "androidx.fragment.app.FragmentActivity", "boolean"
                 ),
                 deoptimize = true,
-            )
-            hooks.install(
-                id = "brand-topview-reader-origin",
-                requireVoid = true,
-                method = resolver.findMethod(
-                    nsAd,
-                    "tryAddBrandSplashOriginAdForReader",
-                    "String",
-                    "com.dragon.reader.lib.ReaderClient",
-                    "android.app.Activity"
-                ),
-                deoptimize = true,
-                body = { /* no-op */ },
             )
             hooks.replaceBooleanFalse(
                 id = "splash-shake-disable",
@@ -953,11 +911,6 @@ class AdHooks(
                 method = resolver.findMethod(nsAdDepend, "isLocalBookShowChapterMiddleAd"),
                 deoptimize = true,
             )
-            hooks.replaceBooleanTrue(
-                id = "reader-depend-ad-free",
-                method = resolver.findMethod(nsAdDepend, "readerIsAdFree"),
-                deoptimize = true,
-            )
 
             // 阅读流动态插入广告门面
             val dynFacade = "com.dragon.read.ad.dynamicrequest.facade.ReadFlowAdDynamicInsertFacade"
@@ -977,11 +930,6 @@ class AdHooks(
             hooks.replaceBooleanFalse(
                 id = "exp-enable-short-story-ad",
                 method = resolver.findMethod(expUtil, "enableShortStoryAd"),
-                deoptimize = true,
-            )
-            hooks.replaceBooleanTrue(
-                id = "exp-shield-svip-privilege-ad",
-                method = resolver.findMethod(expUtil, "isShieldSVipPrivilegeAd"),
                 deoptimize = true,
             )
             listOf(
@@ -1085,16 +1033,11 @@ class AdHooks(
             }
         }
 
-        // ── 14g. 听书广告深层闸门 & 漫画广告依赖 ──────────────────────────────
-        if (audioComicOn) {
+        // ── 14g. 听书广告深层闸门 ──────────────────────────────
+        if (audioOn) {
             hooks.replaceBooleanFalse(
                 id = "nsad-enable-sdk-patch-ad",
                 method = resolver.findMethod(nsAd, "enableSdkPatchAd"),
-                deoptimize = true,
-            )
-            hooks.replaceBooleanTrue(
-                id = "audio-depend-ad-free",
-                method = resolver.findMethod(nsAdDepend, "audioIsAdFree", "String"),
                 deoptimize = true,
             )
             val audioAdMgr = "com.dragon.read.component.audio.impl.ui.ad.AudioAdManager"
@@ -1128,13 +1071,6 @@ class AdHooks(
                 method = resolver.findMethodIgnoringParams(audioAdMgr, "interceptStartPlay", "boolean"),
                 deoptimize = true,
             )
-            hooks.install(
-                id = "audio-mgr-vip-dialog-noop",
-                requireVoid = true,
-                method = resolver.findMethod(audioAdMgr, "showVipPurchaseDialog", "String"),
-                deoptimize = true,
-                body = { /* no-op */ },
-            )
             val fqAudioSvc = "com.dragon.read.ad.banner.impl.FanqieAudioAdServiceImpl"
             hooks.replaceBooleanFalse(
                 id = "audio-svc-infoflow",
@@ -1148,21 +1084,6 @@ class AdHooks(
                 deoptimize = true,
                 knownMissingOnMiss = true,
             )
-
-            val comicDepend = "com.dragon.read.component.NsComicAdDependImpl"
-            hooks.replaceBooleanTrue(
-                id = "comic-depend-is-vip",
-                method = resolver.findMethod(comicDepend, "isVipUser"),
-                deoptimize = true,
-                knownMissingOnMiss = true,
-            )
-            hooks.install(
-                id = "comic-depend-vip-dialog-noop",
-                requireVoid = true,
-                method = resolver.findMethod(comicDepend, "showVipDialog"),
-                deoptimize = true,
-                body = { /* no-op */ },
-            )
         }
     }
 
@@ -1172,12 +1093,15 @@ class AdHooks(
 
     private fun installPopupAdInterceptor() {
         val blockedPopIds = buildSet {
+            if (flags.enabled(ModuleConfig.VIP_HIDE_TRIAL)) {
+                add("vip_on_trail_dialog")
+                add("read_book_without_ad_privilege_dialog")
+            }
             if (flags.enabled(ModuleConfig.POP_BLOCK_UPDATE)) addAll(POP_UPDATE_IDS)
             if (flags.enabled(ModuleConfig.POP_BLOCK_SYSTEM_GUIDE)) addAll(POP_SYSTEM_GUIDE_IDS)
             if (flags.enabled(ModuleConfig.POP_BLOCK_WELFARE_BANNER)) addAll(POP_WELFARE_BANNER_IDS)
-            if (flags.enabled(ModuleConfig.POP_BLOCK_ECOM_AD) || flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)) {
-                addAll(POP_ECOM_AD_IDS)
-            }
+            if (flags.enabled(ModuleConfig.AD_BOOKMALL_SCREEN)) add("bookmall_ad_popup")
+            if (flags.enabled(ModuleConfig.POP_BLOCK_ECOM_AD)) addAll(POP_ECOM_AD_IDS)
             if (flags.enabled(ModuleConfig.UI_READER_NON_READING)) add("series_guide_bottom_banner")
             if (flags.enabled(ModuleConfig.UI_SEARCH_PURIFY)) add("search_ai_entrance_toast_guide")
         }
@@ -1236,74 +1160,6 @@ class AdHooks(
     }
 
     internal companion object {
-        // Passively displayed positions; USER-INITIATED reward / coin positions are intentionally
-        // absent. Additions must be justified by a call-site analysis of
-        // `checkAdAvailable(position, source)` — see the derivation note further down.
-        //
-        // Audited against both supported versionCodes (73532 and 73732): every string below is
-        // present in both APK string pools, so the filter keeps matching after an app update.
-        //
-        // `topview_main` / `topview_reader` used to be listed here, but neither string exists in
-        // ANY version's string pool — they could never match. TopView is cut structurally instead,
-        // by forcing NsAdImpl.checkCanShowTopViewInMainPage / checkCanShowTopViewInReader to false
-        // (both verified to still have live call sites in 73732). Removing the dead entries changes
-        // no behaviour.
-        //
-        // The second group below was derived by constant-flow analysis rather than by reading the
-        // string pool: every position constant that actually reaches `checkAdAvailable` (including
-        // through pass-through wrappers) was extracted, then each call site was disassembled to
-        // classify it as a passive slot or a user-initiated flow. Both versionCodes reach the gate
-        // with the same 29 constants, i.e. this was a long-standing coverage gap and not a
-        // 7.3.7.32 regression. The gate is demonstrably live in production:
-        //   "[INFO] blocked ad position=splash_ad source=Brand via lf3.a.checkAdAvailable"
-        val BLOCKED_POSITIONS = setOf(
-            // ── reader / main-page slots (v0.1 set) ──────────────────────────────
-            "splash_ad",
-            "page_front_ad",
-            "page_middle_ad",
-            "page_end_ad",
-            "reader_banner",
-            "reader_text_link_ad",
-            "reader_disconnected_ad",
-            "reader_ad_for_sati",
-            "video_reader_ad",
-            "series_pause_ad",
-            // ── slots added in v0.6.0 from constant-flow evidence ───────────────
-            // 评论列表原生广告（NscommunityadImpl.isSatisfyFreq 频控前置检查）
-            "comment_list_ad",
-            // 短剧评论广告（r63.b / l63.d）
-            "series_comment_ad",
-            // 故事 / 短篇插页广告（StoryAdController.tryTriggerStoryAdInsert）
-            "story_ad",
-            // 创作者广告（com.dragon.read.ad.util.s0 → Args 构造）
-            "creator_ad",
-            // 短视频进度条插入广告（a93.p；埋点名为 pos=progress_ad）
-            "processed_ad",
-            // 横屏短剧插入广告 / 横屏短剧暂停广告（w73.k、h83.a）
-            "landscape_short_series_ad",
-            "landscape_short_series_pause_ad",
-            // 短剧信息流广告与短剧 banner（t83.l、BannerDependImpl.canRequestSeriesBanner）
-            "short_series_ad",
-            "short_series_banner",
-            // 听书信息流 / 贴片广告（AudioAdManager.checkInfoFlowAdAvailable / checkPatchAdAvailable）
-            "audio_info_flow_ad",
-            "audio_patch_ad",
-            // ── v0.8.2：红果推荐流广告 ──────────────────────────────────────────
-            // 真机实测红果启动后走到 `checkAdAvailable("recommend_video", null)`，
-            // 此前被记为 unlisted（未拦截）。定位依据：
-            //   - 与 landscape_short_series_ad / series_comment_ad / story_ad /
-            //     short_series_banner 等 8 个**已拦截**位置同在 checkAdAvailableByAbTest
-            //     的同一张 switch 表里（番茄 lf3.a#b 与红果 yb3.a#b 均有，且偏移一致）
-            //   - 调用点 e43.f 操作 OneStopAdModel（onVisible / onHolderSelected），
-            //     属于信息流被动广告位，不是用户主动触发的激励流程
-            // 两个宿主共用同一条常量，故只登记一份。
-            "recommend_video",
-            // ── v0.9.4：7.4.9.32 DEX 审计补齐 ───────────────────────────────────
-            "intelligence_ad",
-            "play_end_patch_ad",
-            "inline_trigger_ad"
-        )
-
         val POP_UPDATE_IDS = setOf(
             "force_upgrade_dialog",
             "official_upgrade_dialog",
@@ -1346,9 +1202,7 @@ class AdHooks(
         )
 
         val POP_ECOM_AD_IDS = setOf(
-            "bookmall_ad_popup",
             "watch_video_for_no_ad_dialog",
-            "read_book_without_ad_privilege_dialog",
             "not_standard_ad_dialog",
             "ad_free_guide",
             "ad_free_signin_top_banner",
@@ -1360,7 +1214,6 @@ class AdHooks(
             "bookmall_caijing_popup",
             "tt_ecom_marketing_popup",
             "ec_qcpx_coupon_push_popup",
-            "vip_on_trail_dialog",
             "short_video_retention_popup_dialog",
             "exit_series_player_retention_staggered_popup",
         )
@@ -1370,8 +1223,8 @@ class AdHooks(
          * like "看视频得金币", "看视频免广告", "看视频解锁章节" and thereby asks for a video.
          *
          * These positions are deliberately allowed through the position filter so the original
-         * reward flow remains usable. Every other position, including unknown future positions,
-         * is blocked. The set also serves as the record of the call-site analysis below.
+         * reward flow remains usable. Other positions are filtered according to AdPositionPolicy.
+         * The set also serves as the record of the call-site analysis below.
          *
          * Analysed call sites:
          *   - `reader_gold_coin_popup` — 金币弹窗

@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.lovest20018.fanqiehook"
         minSdk = 26
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 106
+        versionName = "1.0.6"
 
         // 番茄小说 APK 仅打包 arm64-v8a，DexKit 的 libdexkit.so 在宿主进程内加载只需 arm64-v8a。
         ndk {
@@ -22,7 +22,7 @@ android {
 
     signingConfigs {
         create("ci") {
-            val path = System.getenv("KEYSTORE_PATH")
+            val path = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
             if (path != null) {
                 storeFile = file(path)
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "android"
@@ -40,8 +40,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (System.getenv("KEYSTORE_PATH") != null)
-                signingConfigs.getByName("ci") else signingConfigs.getByName("debug")
+            // 未指定密钥时只生成未签名包。发布流程另行检查最终 APK 的签名指纹。
+            if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
         }
     }
 

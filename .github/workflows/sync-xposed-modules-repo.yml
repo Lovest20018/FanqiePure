@@ -2,7 +2,7 @@ name: Build & Release
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, debug ]
     tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
@@ -31,12 +31,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || [[ "${{ github.ref_type }}" == "tag" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$GITHUB_REF_TYPE" == "tag" || "$GITHUB_REF" == "refs/heads/debug" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           repo=${{ github.repository }}
-          last_sha=$(gh release view --repo "$repo" --json body -q '.body' 2>/dev/null | grep -oE '[0-9a-f]{40}' | head -1 || true)
+          last_sha=$(gh release view --repo "$repo" --json body -q '.body' 2>/dev/null | grep 'Built from' | grep -oE '[0-9a-f]{40}' | head -1 || true)
           if [ -z "$last_sha" ]; then
             echo "No previous release, will build."
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -56,6 +56,8 @@ jobs:
     needs: check
     if: needs.check.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    env:
+      PUBLISH: ${{ github.ref != 'refs/heads/debug' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && (github.event_name == 'push' || inputs.publish_release) }}
     steps:
       - name: Checkout source repo
         uses: actions/checkout@v4
@@ -78,7 +80,7 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Set up signing keystore
+      - name: Build with the configured release key
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
           SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
@@ -88,63 +90,46 @@ jobs:
           KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
           KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_KEY_BASE64" ]; then
-            echo "$SIGNING_KEY_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/keystore.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=${SIGNING_PASSWORD}" >> "$GITHUB_ENV"
-            echo "KEYSTORE_ALIAS=${SIGNING_ALIAS}" >> "$GITHUB_ENV"
-            echo "KEYSTORE_KEY_PASSWORD=${SIGNING_PASSWORD}" >> "$GITHUB_ENV"
-            echo "Using SIGNING_KEY_BASE64"
-          elif [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/keystore.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
-            [ -n "$KEYSTORE_PASSWORD" ] && echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            [ -n "$KEYSTORE_ALIAS" ] && echo "KEYSTORE_ALIAS=$KEYSTORE_ALIAS" >> "$GITHUB_ENV"
-            [ -n "$KEYSTORE_KEY_PASSWORD" ] && echo "KEYSTORE_KEY_PASSWORD=$KEYSTORE_KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "Using KEYSTORE_BASE64"
-          else
-            echo "No signing keystore secret configured; using Gradle debug signing"
+          set -euo pipefail
+          umask 077
+          export KEYSTORE_PATH="$RUNNER_TEMP/fanqiepure-release.jks"
+          trap 'rm -f -- "$KEYSTORE_PATH"' EXIT
+          if [[ -n "$SIGNING_KEY_BASE64" ]]; then
+            KEYSTORE_BASE64="$SIGNING_KEY_BASE64"
+            KEYSTORE_ALIAS="$SIGNING_ALIAS"
+            KEYSTORE_PASSWORD="$SIGNING_PASSWORD"
+            KEYSTORE_KEY_PASSWORD="$SIGNING_PASSWORD"
           fi
-
-      - name: Build release APK
-        run: |
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo "::error::Missing signing keystore. Debug signing is forbidden."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          unset SIGNING_KEY_BASE64 KEYSTORE_BASE64 SIGNING_PASSWORD SIGNING_ALIAS
+          [[ -n "$KEYSTORE_ALIAS" ]] || unset KEYSTORE_ALIAS
+          [[ -n "$KEYSTORE_PASSWORD" ]] || unset KEYSTORE_PASSWORD
+          [[ -n "$KEYSTORE_KEY_PASSWORD" ]] || unset KEYSTORE_KEY_PASSWORD
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Read version metadata
+      - name: Verify APK signature, version and release notes
         id: version
         run: |
-          pkgId=$(grep '^id=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2 | tr -d '\r')
-          versionCode=$(grep '^versionCode=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2 | tr -d '\r')
-          versionName=$(grep '^version=' app/src/main/resources/META-INF/xposed/module.prop | cut -d= -f2 | tr -d '\r' | sed 's/^v//')
-          echo "pkgId=${pkgId}" >> "$GITHUB_OUTPUT"
-          echo "lspTag=${versionCode}-${versionName}" >> "$GITHUB_OUTPUT"
-          echo "versionName=${versionName}" >> "$GITHUB_OUTPUT"
-          cp app/build/outputs/apk/release/app-release.apk "FanqiePure-v${versionName}.apk"
-          sha256sum "FanqiePure-v${versionName}.apk" > SHA256SUMS.txt
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -x "$signer"
+          python3 scripts/verify_release.py app/build/outputs/apk/release/app-release.apk "$(dirname "$signer")" --prepare
 
-      - name: Prepare release notes
+      - name: Verify module repository access
+        env:
+          GH_TOKEN: ${{ secrets.LSPOSED_REPO_TOKEN || secrets.XPOSED_REPO_TOKEN }}
         run: |
-          ver="${{ steps.version.outputs.versionName }}"
-          changelog_section=""
-          if [ -f CHANGELOG.md ]; then
-            changelog_section=$(awk -v v="$ver" '
-              /^## / {
-                t = $2; sub(/^v/, "", t);
-                if (t == v) { flag = 1; next } else { flag = 0 }
-              }
-              flag { print }
-            ' CHANGELOG.md 2>/dev/null | sed '/^[[:space:]]*$/d')
-          fi
-          if [ -n "$changelog_section" ]; then
-            { echo "## 番茄净化（FanqiePure）v${ver}"; echo ""; echo "$changelog_section"; } > RELEASE_NOTES.md
-          else
-            echo "## 番茄净化（FanqiePure）v${ver}" > RELEASE_NOTES.md
-          fi
-          echo "" >> RELEASE_NOTES.md
-          echo "Built from \`$GITHUB_SHA\`" >> RELEASE_NOTES.md
+          test -n "$GH_TOKEN" || { echo "::error::Missing module repository token"; exit 1; }
+          repo="Xposed-Modules-Repo/${{ steps.version.outputs.pkgId }}"
+          test "$(gh api "repos/$repo" --jq '.permissions.push')" = true || { echo "::error::Cannot push to module repository"; exit 1; }
 
       - name: Publish release on GitHub
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -156,7 +141,7 @@ jobs:
             gh release upload "$tag" "FanqiePure-v${ver}.apk" SHA256SUMS.txt --repo "$repo" --clobber
             gh release edit "$tag" --repo "$repo" --title "番茄净化 v${ver}" --notes-file RELEASE_NOTES.md
           else
-            gh release create "$tag" \
+            gh release create "$tag" --target "$GITHUB_SHA" \
               "FanqiePure-v${ver}.apk" \
               SHA256SUMS.txt \
               --repo "$repo" \
@@ -166,14 +151,15 @@ jobs:
           fi
 
       - name: Sync release to Xposed-Modules-Repo
+        if: env.PUBLISH == 'true'
         env:
           LSPOSED_REPO_TOKEN: ${{ secrets.LSPOSED_REPO_TOKEN }}
           XPOSED_REPO_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
         run: |
           token="${LSPOSED_REPO_TOKEN:-$XPOSED_REPO_TOKEN}"
           if [ -z "$token" ]; then
-            echo "LSPOSED_REPO_TOKEN / XPOSED_REPO_TOKEN not configured; skipping Xposed-Modules-Repo sync."
-            exit 0
+            echo "LSPOSED_REPO_TOKEN / XPOSED_REPO_TOKEN not configured; cannot sync."
+            exit 1
           fi
           export GH_TOKEN="$token"
           ver="${{ steps.version.outputs.versionName }}"
@@ -181,8 +167,8 @@ jobs:
           lspRepo="Xposed-Modules-Repo/${{ steps.version.outputs.pkgId }}"
 
           if ! gh repo view "$lspRepo" >/dev/null 2>&1; then
-            echo "::warning::Repository $lspRepo does not exist yet (submit at Xposed-Modules-Repo/submission first)."
-            exit 0
+            echo "::error::Repository $lspRepo does not exist yet (submit at Xposed-Modules-Repo/submission first)."
+            exit 1
           fi
 
           # Sync SUMMARY

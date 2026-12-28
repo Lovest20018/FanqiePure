@@ -106,28 +106,28 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                 listOf(
                     ItemSpec(
                         ModuleConfig.AD_SPLASH_TOPVIEW,
-                        "开屏与 TopView 广告",
-                        "拦截冷/热启动开屏、品牌 TopView 与开屏摇一摇"
+                        "开屏与首页 TopView 广告",
+                        "拦截冷/热启动开屏、首页品牌 TopView 与开屏摇一摇"
                     ),
                     ItemSpec(
                         ModuleConfig.AD_BOOKMALL_SCREEN,
-                        "书城与插屏全屏广告",
-                        "拦截 KMP ScreenAd、书城全屏弹窗、书城 Banner 与推荐流广告"
+                        "书城、插屏与信息流广告",
+                        "拦截书城广告弹窗、全屏插屏、书城横幅、推荐流、评论列表与创作者广告"
                     ),
                     ItemSpec(
                         ModuleConfig.AD_READER,
-                        "阅读器全链路广告",
-                        "拦截底部 Banner、动态插入流、文内触碰、中插、本地书与离线假广告"
+                        "本地阅读免广",
+                        "过滤阅读器 TopView、底部横幅、章节中插和自然流广告，不改变会员权益"
                     ),
                     ItemSpec(
                         ModuleConfig.AD_AUDIO_COMIC,
-                        "听书与漫画广告",
-                        "拦截听书信息流/贴片、防广告抢占播放及漫画阅读器广告"
+                        "听书广告",
+                        "拦截听书信息流/贴片、防广告抢占播放"
                     ),
                     ItemSpec(
                         ModuleConfig.AD_SHORT_SERIES,
-                        "短剧广告",
-                        "拦截短剧暂停、完播贴片、短剧 Banner 与横屏插入广告"
+                        "短剧与短视频广告",
+                        "拦截短剧暂停、完播贴片、短剧横幅、横屏插入和短视频推荐流广告"
                     ),
                     ItemSpec(
                         ModuleConfig.AD_BLOCK_REWARD_ALL,
@@ -195,7 +195,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.POP_BLOCK_ECOM_AD,
                         "屏蔽商业化 / 电商 / 免广诱导弹窗",
-                        "拦截书城广告弹窗、电商营销、看视频免广弹窗与退出挽留弹窗"
+                        "拦截电商营销、看视频免广弹窗与退出挽留弹窗"
                     ),
                 )
             )
@@ -224,7 +224,12 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.UI_MINE_PURIFY,
                         "净化「我的」页推广板块",
-                        "隐藏「我的」页任务福利条、直播分发入口与 VIP 促销横幅"
+                        "隐藏「我的」页任务福利条、金币提现卡、直播分发入口与 VIP 促销横幅"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.UI_GOLD_COIN_PENDANT,
+                        "隐藏全局「登录赚钱」金币悬浮球",
+                        "屏蔽书城、书架、我的等页面右侧的金币盒子悬浮球与未登录金币弹窗"
                     ),
                     ItemSpec(
                         ModuleConfig.UI_MINE_FEED,
@@ -239,26 +244,36 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.UI_READER_NON_READING,
                         "去除阅读器内非阅读导流",
-                        "拦截阅读器短剧推广横幅、小说页短剧导流浮条与阅读金币进度条"
+                        "隐藏小说页短剧导流浮条、阅读金币进度条、全书完推荐页与章末推荐页"
                     ),
                 )
             )
         )
 
-        // 5. 客户端会员与特权
-        addSectionHeader(content, "客户端会员与特权")
+        // 5. VIP 推广净化
+        addSectionHeader(content, "VIP 推广净化")
         content.addView(
             buildSwitchCard(
                 listOf(
                     ItemSpec(
-                        ModuleConfig.VIP_CLIENT_UNLOCK,
-                        "放行客户端 VIP 与全场景免广特权",
-                        "放行本地下载/听书/离线/自动翻页/免广判定（服务端锁定章节仍不可免费读）"
+                        ModuleConfig.VIP_HIDE_TRIAL,
+                        "隐藏 VIP 试用与免广推广弹窗",
+                        "仅隐藏推广，不改变账号会员身份或付费权限"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.VIP_HIDE_AUDIO_DIALOG,
+                        "隐藏听书 VIP 购买提示",
+                        "可能同时隐藏主动购买窗口，需要购买时请关闭"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.VIP_HIDE_COMIC_DIALOG,
+                        "隐藏漫画 VIP 购买提示",
+                        "可能同时隐藏主动购买窗口，需要购买时请关闭"
                     ),
                     ItemSpec(
                         ModuleConfig.VIP_HIDE_ENTRANCE,
-                        "隐藏各处 VIP 推广入口",
-                        "隐藏阅读器与广告区 VIP 引导及章末付费 VIP 入口"
+                        "隐藏 VIP 推广入口与会员底栏",
+                        "隐藏阅读器与广告区 VIP 引导、底部会员入口。部分版本仍会显示章末付费入口"
                     ),
                 )
             )
@@ -836,8 +851,8 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
 
     @Suppress("DEPRECATION")
     private fun getModuleVersionName(): String = runCatching {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
-    }.getOrDefault("1.0.0")
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "未知"
+    }.getOrDefault("未知")
 
     @Suppress("DEPRECATION")
     private fun detectTargetHostVersion(): String = runCatching {

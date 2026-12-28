@@ -178,7 +178,7 @@ class FanqieModule : XposedModule() {
         // 非阅读区深度净化（底栏精简、更新拦截、书架/书城挂件/我的页/搜索页净化）
         NonReadingPurifyHooks(manager, resolver, log, flags).installAll()
 
-        // 客户端会员与全场景免广特权放行
+        // 仅过滤 VIP 推广界面
         VipHooks(manager, resolver, flags).installAll()
 
         // 激励链观测（只读，默认关，可在设置页开启）
@@ -189,6 +189,9 @@ class FanqieModule : XposedModule() {
 
         // Java 层反检测
         AntiDetectHooks(manager, resolver, log, flags, param.applicationInfo.dataDir).installAll()
+
+        // 安装阶段的查询已返回 Java 成员，运行时无需继续持有整个宿主 APK 的 DexKit 索引。
+        resolver.closeBridge()
 
         // The one line that answers "did this host version break anything?".
         // INFO when nothing that this host is expected to have went missing, WARN (naming the
