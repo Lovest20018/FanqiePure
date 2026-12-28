@@ -63,7 +63,11 @@ jobs:
           APK: ${{ steps.download.outputs.apk }}
         run: |
           set -euo pipefail
-          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          test -x "$tools"
-          python3 scripts/verify_release.py "$APK" "$(dirname "$tools")"
+          sha256sum "$APK"
           test "$(sha256sum "$APK")" = "$(tr -d '\r' < SHA256SUMS.txt)"
+          # Match the local release toolchain and its apksigner report format.
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then
+            sdkmanager "build-tools;35.0.0"
+          fi
+          python3 scripts/verify_release.py "$APK" "$tools"

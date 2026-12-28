@@ -27,7 +27,8 @@ def verify(apk, tools):
         [signer, "verify", "--print-certs", apk], encoding="utf-8", errors="replace"
     )
     certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$", report, re.M)
-    require([s.lower() for s in certs] == [CERT], "Unexpected signing certificate. Publication blocked.")
+    require(certs, "Could not parse apksigner certificate digest. Check the Build Tools version.")
+    require([s.lower() for s in certs] == [CERT], f"Unexpected signing certificate(s): {certs}")
     print(f"Verified signing certificate SHA-256 {CERT}")
     info = subprocess.check_output([aapt, "dump", "badging", apk], encoding="utf-8", errors="replace")
     with zipfile.ZipFile(apk) as archive:
