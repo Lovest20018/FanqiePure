@@ -237,7 +237,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.UI_MINE_PURIFY,
                         "净化「我的」页推广板块",
-                        "隐藏福利条、金币提现卡、直播和会员推广，以及游戏、商城、钱包等入口，保留我的订单"
+                        "隐藏福利条、金币提现卡、直播和会员推广，以及游戏、钱包等入口。保留订单入口，部分布局仍显示「商城」"
                     ),
                     ItemSpec(
                         ModuleConfig.UI_GOLD_COIN_PENDANT,
