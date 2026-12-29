@@ -12,6 +12,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.lovest20018.fanqiehook.hooks.AdHooks
 import io.github.lovest20018.fanqiehook.hooks.AntiDetectHooks
 import io.github.lovest20018.fanqiehook.hooks.AdNetworkAudit
+import io.github.lovest20018.fanqiehook.hooks.HostVersionProfile
 import io.github.lovest20018.fanqiehook.hooks.NonReadingPurifyHooks
 import io.github.lovest20018.fanqiehook.hooks.RewardHooks
 import io.github.lovest20018.fanqiehook.hooks.VipHooks
@@ -177,22 +178,30 @@ class FanqieModule : XposedModule() {
         // 核心去广告与统一弹窗过滤（按模块设置页开关执行）
         AdHooks(manager, resolver, log, flags).installAll()
 
-        // 非阅读区深度净化（底栏精简、更新拦截、书架/书城挂件/我的页/搜索页净化）
+        // 非阅读区通用净化（底栏、更新、书架、挂件、金币浮球、我的页、搜索页、短剧偏好、书城与我的羽毛按钮）
         val purify = NonReadingPurifyHooks(manager, resolver, log, flags)
         purify.installAll()
 
-        // 章末、金币、书城商城频道、羽毛按钮与短剧偏好状态仅核对过 7.4.9.32。
-        if (versionCode == 74932L) {
-            ReaderInteractionHooks(manager, resolver, flags).installAll()
-            purify.installEditorFloatFilter()
-            purify.installSeriesPreferenceFilter()
-            if (flags.enabled(ModuleConfig.UI_MALL_CHANNEL)) {
-                MallChannelFilter.install(manager, resolver, log)
-            }
+        // 书城顶部「商城」频道过滤（按 BookMallDefaultTabData 签名通用定位）
+        if (flags.enabled(ModuleConfig.UI_MALL_CHANNEL)) {
+            MallChannelFilter.install(manager, resolver, log)
+        }
+
+        // 阅读器深度净化通用项（章末送礼、自动邀评、章末书圈、段评气泡计数）
+        val readerInteraction = ReaderInteractionHooks(manager, resolver, flags)
+        readerInteraction.installUniversal()
+
+        // 强依赖混淆类/方法名的特版净化项（仅在已核对版本启用：7.4.9.32 / 7.5.1.32）
+        val versionProfile = HostVersionProfile.forVersion(versionCode)
+        if (versionProfile != null) {
+            log.info("applying version-specific profile for ${versionProfile.versionName} ($versionCode)")
+            readerInteraction.installVersioned(versionProfile)
+            purify.installVersioned(versionProfile)
         } else {
             log.info(
-                "skip 7.4.9.32-only hooks on host versionCode=$versionCode " +
-                    "(reader interaction, editor float, mall channel, series preference state)"
+                "skip version-specific hooks on host versionCode=$versionCode " +
+                    "(supported: ${HostVersionProfile.SUPPORTED_VERSION_LABEL}; " +
+                    "reader coin/review/urge/author/para-count, book-end/chapter-end rec, search editor float)"
             )
         }
 
@@ -428,11 +437,19 @@ class FanqieModule : XposedModule() {
         //                        KMP ScreenAd（书城全屏/插屏广告）、PopProxy 统一弹窗广告拦截、
         //                        阅读器 Banner/中插/动态流/文内触碰/离线假广告/本地书/免广弹窗、
         //                        书城 Banner 占位、FeedDraw 推荐流广告、短剧完播贴片、听书与漫画深层闸门
+        //   75132 (7.5.1.32) Fanqie – 全量 27 DEX (363,933 类) 静态审计与通用化重构：
+        //                      - AdHooks 69 条直连目标全部命中；DexKit 接口（eg3.f / vk3.a / bookmall.b /
+        //                        z74.o）与 11 条字段反查全部唯一命中；77 个广告位与弹窗标识零缺失
+        //                      - 通用化改造（消除版本锁/隐性混淆漂移）：书城顶部商城频道、搜索 AI 横幅卡、
+        //                        短剧偏好状态、金币悬浮球附着、我的页福利条与卡片/快捷入口、书城与我的页
+        //                        羽毛按钮、章末送礼、自动邀评、章末书圈、段评气泡
+        //                      - 特版适配表（HostVersionProfile）同时覆盖 74932 与 75132：阅读器金币入口、
+        //                        章末热门书评/催更/作者有话说、段评汇总计数、书末/章末推荐页、搜索页羽毛按钮
         // Versions sharing one AdHooks implementation because no target moved between them.
         // 仅聚焦番茄小说（com.dragon.read），移除红果作用域。
         val SUPPORTED_VERSION_CODES = mapOf(
             ModuleConfig.TARGET_PACKAGE to setOf(
-                73532L, 73718L, 73732L, 73917L, 73967L, 73932L, 74132L, 74332L, 74532L, 74932L
+                73532L, 73718L, 73732L, 73917L, 73967L, 73932L, 74132L, 74332L, 74532L, 74932L, 75132L
             )
         )
 

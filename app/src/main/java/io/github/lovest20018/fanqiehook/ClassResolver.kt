@@ -2,10 +2,12 @@ package io.github.lovest20018.fanqiehook
 
 import android.os.Build
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.query.enums.UsingType
 import org.luckypray.dexkit.query.matchers.FieldMatcher
 import java.io.File
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.zip.ZipFile
 
 /**
@@ -594,6 +596,92 @@ class ClassResolver(
                     "${t.javaClass.simpleName}: ${t.message}"
             )
             emptyList()
+        }
+    }
+
+    /**
+     * 按稳定字符串常量 + 返回类型 + 可选参数/类过滤，经 DexKit 唯一定位目标方法。
+     * 命中多于 1 条或 0 条时拒绝猜测，记录 WARN 并返回 null。
+     */
+    fun findUniqueMethodByString(
+        usingString: String,
+        returnTypeName: String,
+        paramTypeNames: List<String>? = null,
+        paramCount: Int? = null,
+        declaredClassName: String? = null,
+        classNamePrefix: String? = null,
+        isStatic: Boolean? = null,
+    ): Method? {
+        return uniqueDexMethod(
+            returnTypeName, paramTypeNames, isStatic, usingString, paramCount, declaredClassName, classNamePrefix
+        )
+    }
+
+    fun findUniqueMethodByExactParamTypes(
+        returnTypeName: String,
+        vararg paramTypeNames: String,
+        isStatic: Boolean,
+        classNamePrefix: String? = null,
+    ): Method? = uniqueDexMethod(
+        returnTypeName, paramTypeNames.toList(), isStatic, classNamePrefix = classNamePrefix
+    )
+
+    /** 卡片工厂只能返回同包的引用类型，禁止给原始类型方法返回 null。 */
+    fun findUniqueSingleParamMethodInPackage(
+        packagePrefix: String,
+        paramTypeName: String,
+        isStatic: Boolean = false,
+    ): Method? = uniqueDexMethod(
+        null, listOf(paramTypeName), isStatic, classNamePrefix = packagePrefix
+    )?.takeIf {
+        !it.declaringClass.isInterface && !it.returnType.isPrimitive &&
+            it.returnType.name.substringBeforeLast('.', "") + "." == packagePrefix
+    }
+
+    /** 先在 DEX 元数据中判定唯一性，避免链接失败使多个候选看起来只有一个。 */
+    private fun uniqueDexMethod(
+        result: String?,
+        params: List<String>?,
+        isStatic: Boolean?,
+        anchor: String? = null,
+        arity: Int? = null,
+        owner: String? = null,
+        classNamePrefix: String? = null,
+    ): Method? {
+        val b = bridge() ?: return null
+        val label = anchor ?: "${classNamePrefix.orEmpty()}($params)->$result"
+        val types = params?.map { resolveType(it) ?: return null }?.toTypedArray()
+        return try {
+            val hits = b.findMethod {
+                matcher {
+                    if (result != null) returnType(result)
+                    if (anchor != null) addUsingString(anchor, StringMatchType.Equals)
+                    if (owner != null) declaredClass(owner)
+                    else if (classNamePrefix != null) declaredClass(classNamePrefix, StringMatchType.StartsWith)
+                    if (arity != null) paramCount(arity)
+                    if (types != null) paramTypes(types.map { it.name })
+                }
+            }.asSequence().filter {
+                !it.isConstructor && !Modifier.isAbstract(it.modifiers) && !Modifier.isNative(it.modifiers) &&
+                    (isStatic == null || Modifier.isStatic(it.modifiers) == isStatic)
+            }.take(2).toList()
+            val hit = hits.singleOrNull()
+            if (hit == null) {
+                log.warn("DexKit lookup '$label': " + if (hits.isEmpty()) "no match" else "ambiguous")
+                return null
+            }
+            val method = hit.getMethodInstance(classLoader)
+            require(!method.isSynthetic && !Modifier.isAbstract(method.modifiers) && !Modifier.isNative(method.modifiers))
+            require(result == null || matchesReturnType(method.returnType, result))
+            require(owner == null || method.declaringClass.name == owner)
+            require(classNamePrefix == null || method.declaringClass.name.startsWith(classNamePrefix))
+            require(arity == null || method.parameterCount == arity)
+            require(types == null || method.parameterTypes.contentEquals(types))
+            require(isStatic == null || Modifier.isStatic(method.modifiers) == isStatic)
+            method.apply { isAccessible = true }
+        } catch (t: Throwable) {
+            log.warn("DexKit lookup '$label' failed: ${t.javaClass.simpleName}")
+            null
         }
     }
 

@@ -1,7 +1,7 @@
 id=io.github.lovest20018.fanqiehook
 name=番茄净化
-version=v1.0.9
-versionCode=109
+version=v1.0.10
+versionCode=110
 author=Lovest20018
 description=番茄小说 (com.dragon.read) 独立去广告与深度净化模块。提供可视化设置页，按需控制开屏/TopView/KMP书城全屏/阅读器/听书/短剧去广告、阅读器深度净化（章末送礼/自动邀评/书评卡/催更/书圈/作者寄语/段评/金币入口）、底部导航栏精简、书架/书城/我的/搜索非阅读区净化、版本更新与骚扰弹窗拦截、VIP 推广入口和购买提示过滤，保留账号原有权限。
 updateJson=https://raw.githubusercontent.com/Lovest20018/FanqiePure/main/update.json

@@ -26,6 +26,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import io.github.libxposed.service.XposedService
+import io.github.lovest20018.fanqiehook.hooks.HostVersionProfile
 
 /**
  * 番茄净化设置页（纯原生 Material 布局，零第三方 UI 依赖）。
@@ -226,17 +227,17 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.UI_MALL_CHANNEL,
                         "隐藏书城顶部「商城」频道",
-                        "从书城频道列表移除商城，底部导航栏的商城入口单独设置（7.4.9.32）"
+                        "从书城频道列表移除商城，底部导航栏的商城入口单独设置"
                     ),
                     ItemSpec(
                         ModuleConfig.UI_EDITOR_FLOAT,
                         "隐藏橙色羽毛发布按钮",
-                        "隐藏书城、「我的」和部分搜索页右下角的悬浮发布入口，保留创作中心（7.4.9.32）"
+                        "隐藏书城与「我的」页右下角悬浮发布入口，保留创作中心（部分搜索页入口限 ${HostVersionProfile.SUPPORTED_VERSION_LABEL}）"
                     ),
                     ItemSpec(
                         ModuleConfig.UI_MINE_PURIFY,
                         "净化「我的」页推广板块",
-                        "隐藏「我的」页任务福利条、金币提现卡、直播分发入口与 VIP 促销横幅"
+                        "隐藏福利条、金币提现卡、直播和会员推广，以及游戏、商城、钱包等入口，保留我的订单"
                     ),
                     ItemSpec(
                         ModuleConfig.UI_GOLD_COIN_PENDANT,
@@ -256,21 +257,16 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.UI_READER_NON_READING,
                         "去除阅读器内非阅读导流",
-                        "隐藏小说页短剧导流浮条、阅读金币进度条、全书完推荐页与章末推荐页"
+                        "隐藏小说页短剧导流浮条与阅读金币进度条（全书完与章末推荐页限 ${HostVersionProfile.SUPPORTED_VERSION_LABEL}）"
                     ),
                 )
             )
         )
 
-        addSectionHeader(content, "阅读器深度净化（7.4.9.32）")
+        addSectionHeader(content, "阅读器深度净化（通用）")
         content.addView(
             buildSwitchCard(
                 listOf(
-                    ItemSpec(
-                        ModuleConfig.READER_COIN_ENTRY,
-                        "隐藏阅读器金币入口",
-                        "隐藏正文页的「登录领金币」和「赚金币」入口"
-                    ),
                     ItemSpec(
                         ModuleConfig.READER_GIFT,
                         "隐藏章末送礼与打赏",
@@ -280,6 +276,29 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                         ModuleConfig.READER_AUTO_REVIEW,
                         "屏蔽自动邀评与评分提示",
                         "关闭阅读和退出时的自动书评邀请，保留手动评论和主动跳转"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_FORUM,
+                        "隐藏章末书圈推荐",
+                        "隐藏本章讨论旁的书圈引导，保留讨论按钮和菜单中的书圈入口"
+                    ),
+                    ItemSpec(
+                        ModuleConfig.READER_PARAGRAPH,
+                        "隐藏段评气泡与数量",
+                        "隐藏正文段评气泡，保留选中文字发表评论（汇总计数仅限 ${HostVersionProfile.SUPPORTED_VERSION_LABEL}）"
+                    ),
+                )
+            )
+        )
+
+        addSectionHeader(content, "阅读器深度净化（特版：${HostVersionProfile.SUPPORTED_VERSION_LABEL}）")
+        content.addView(
+            buildSwitchCard(
+                listOf(
+                    ItemSpec(
+                        ModuleConfig.READER_COIN_ENTRY,
+                        "隐藏阅读器金币入口",
+                        "隐藏正文页的「登录领金币」和「赚金币」入口"
                     ),
                     ItemSpec(
                         ModuleConfig.READER_REVIEW_PREVIEW,
@@ -292,19 +311,9 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                         "隐藏末章催更栏。同栏的打卡、写想法和送礼等入口也会一起隐藏"
                     ),
                     ItemSpec(
-                        ModuleConfig.READER_FORUM,
-                        "隐藏章末书圈推荐",
-                        "隐藏本章讨论旁的书圈引导，保留讨论按钮和菜单中的书圈入口"
-                    ),
-                    ItemSpec(
                         ModuleConfig.READER_AUTHOR,
                         "隐藏作者有话说",
                         "跳过独立的作者寄语卡片，正文中的作者文字不受影响"
-                    ),
-                    ItemSpec(
-                        ModuleConfig.READER_PARAGRAPH,
-                        "隐藏段评气泡与数量",
-                        "将正文段落的评论计数设为零，保留通过选中文字发表评论的路径"
                     ),
                 )
             )

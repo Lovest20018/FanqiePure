@@ -22,7 +22,7 @@ internal object MallChannelFilter {
         val typeField = runCatching { tabClass?.getField("tabType") }.getOrNull()
             ?.takeIf { it.type == Integer.TYPE }
         val blockedTypes = resolveBlockedTabTypes(resolver)
-        val method = resolver.findMethod(OWNER, "a", "int", "java.util.List")
+        val method = resolver.findMethodBySignature(OWNER, "void", "int", "java.util.List")
             ?.takeIf { it.declaringClass.name == OWNER }
         hooks.install(id, method, deoptimize = true, requireVoid = true) { chain ->
             val tabs = chain.args[1] as? List<*> ?: return@install chain.proceed()

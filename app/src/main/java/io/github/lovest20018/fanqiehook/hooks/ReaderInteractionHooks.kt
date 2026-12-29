@@ -7,65 +7,123 @@ import io.github.lovest20018.fanqiehook.ModuleConfig
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/** 番茄 7.4.9.32。只过滤展示判断或允许返回空的单行工厂，不截断章节处理链。 */
+/**
+ * 阅读器深度净化 hooks：
+ *  - [installUniversal]：跨版本通用（章末送礼、自动邀评、章末书圈、段评气泡计数）
+ *  - [installVersioned]：特版适配（金币入口、热门书评卡、催更组合栏、作者有话说、段评汇总计数）
+ */
 internal class ReaderInteractionHooks(
     private val hooks: HookManager,
     private val resolver: ClassResolver,
     private val flags: Flags,
 ) {
     private val dispatcher = "com.dragon.read.social.pagehelper.reader.dispatcher.CommunityReaderDispatcher"
-    private val helper = "com.dragon.read.social.pagehelper.reader.helper."
     private val record = "com.dragon.read.reader.ReadingRecordHelper"
 
-    fun installAll() {
-        if (flags.enabled(ModuleConfig.READER_COIN_ENTRY)) {
-            // 金币组件测量、绘制与点击共用这个判断，保留其他组件的原始结果。
-            val widget = resolver.findClass("js6.v")
-            val enabled = exact("kt6.n", "j", "boolean",
-                "com.dragon.read.component.biz.interfaces.NsReaderActivity")
-            hooks.install("reader-coin-entry", enabled?.takeIf { it.declaringClass == widget?.superclass },
-                deoptimize = true) { chain ->
-                if (widget?.isInstance(chain.thisObject) == true) false else chain.proceed()
-            }
-        }
+    /** 跨版本通用规则，不锁宿主版本号。 */
+    fun installUniversal() {
         if (flags.enabled(ModuleConfig.READER_GIFT)) {
             // 原生 K1、末章组合栏及 KMP 的礼物动作共用此判断，不移除本章讨论。
-            hooks.replaceBooleanFalse("reader-gift", exact("nc7.u1", "h", "boolean", "String", static = true), true)
+            // 配合 NonReadingPurifyHooks 的 IChapterEndGiftConfig$$Impl / SsConfigMgr 双重拦截。
+            val giftGate = resolver.findUniqueMethodByString(
+                usingString = "chapter_end_gift_config_v631",
+                returnTypeName = "boolean",
+                paramTypeNames = listOf("java.lang.String"),
+                isStatic = true,
+            )
+            hooks.replaceBooleanFalse("reader-gift", giftGate, deoptimize = true)
         }
         if (flags.enabled(ModuleConfig.READER_AUTO_REVIEW)) {
-            hooks.replaceBooleanFalse("reader-auto-review", exact(record, "c", "boolean", "long"), true)
-            hooks.replaceBooleanFalse("reader-auto-review-scene", exact(record, "d", "boolean",
-                "long", "com.dragon.read.social.bookcomment.BookCommentGuideSceneV737", "String"), true)
-        }
-        if (flags.enabled(ModuleConfig.READER_REVIEW_PREVIEW)) {
-            // ja7.d 在引导判断为 false 后还能回落到热门书评，所以两条路径都要处理。
-            hooks.replaceBooleanFalse("reader-review-guide", exact(dispatcher, "t2", "boolean", "String"), true)
-            skipLine("reader-review-preview", "Z1", "com.dragon.read.social.comment.reader.d0")
-        }
-        if (flags.enabled(ModuleConfig.READER_URGE)) {
-            skipLine("reader-urge", "z1", "yf7.h")
+            val autoReview = resolver.findUniqueMethodByString(
+                usingString = "该书已经评过分，不需要再弹",
+                returnTypeName = "boolean",
+                paramTypeNames = listOf("long"),
+                declaredClassName = record,
+                isStatic = false,
+            )
+            hooks.replaceBooleanFalse("reader-auto-review", autoReview, deoptimize = true)
+            val autoReviewScene = resolver.findMethodBySignature(
+                record,
+                "boolean",
+                "long",
+                "com.dragon.read.social.bookcomment.BookCommentGuideSceneV737",
+                "String",
+            )
+            hooks.replaceBooleanFalse("reader-auto-review-scene", autoReviewScene, deoptimize = true)
         }
         if (flags.enabled(ModuleConfig.READER_FORUM)) {
-            val type = "com.dragon.read.saas.ugc.model.ReaderForumEntryType"
-            hooks.installBooleanFilter("reader-chapter-forum", exact(helper + "b6", "b", "boolean", type), true) {
+            val forumGate = resolver.findUniqueMethodByExactParamTypes(
+                returnTypeName = "boolean",
+                "com.dragon.read.saas.ugc.model.ReaderForumEntryType",
+                isStatic = false,
+                classNamePrefix = "com.dragon.read.social.pagehelper.reader.helper.",
+            )
+            hooks.installBooleanFilter("reader-chapter-forum", forumGate, deoptimize = true) {
                 (it.firstOrNull() as? Enum<*>)?.name == "ItemCommentRightForum"
             }
         }
-        if (flags.enabled(ModuleConfig.READER_AUTHOR)) {
-            skipLine("reader-author", "G1", "j47.m0")
-        }
         if (flags.enabled(ModuleConfig.READER_PARAGRAPH)) {
             // 仅覆盖计数。保留账号设置、发评请求和手动打开的评论面板。
-            hooks.install("reader-para-bubble", exact("rv2.c", "a", "int", "String",
-                "com.dragon.community.api.model.ParaIdeaDataModel", static = true), true) { 0 }
-            hooks.install("reader-para-count", exact("com.dragon.community.impl.reader.w", "e", "int",
-                "d37.m"), true) { 0 }
+            val paraBubble = resolver.findUniqueMethodByExactParamTypes(
+                returnTypeName = "int",
+                "java.lang.String",
+                "com.dragon.community.api.model.ParaIdeaDataModel",
+                isStatic = true,
+            )
+            hooks.install("reader-para-bubble", paraBubble, deoptimize = true) { 0 }
         }
     }
 
-    private fun skipLine(id: String, name: String, lineType: String) {
+    /** 仅在已核对的特版（7.4.9.32 / 7.5.1.32）上安装强混淆规则。 */
+    fun installVersioned(profile: HostVersionProfile) {
+        if (flags.enabled(ModuleConfig.READER_COIN_ENTRY)) {
+            // 金币组件测量、绘制与点击共用这个判断，保留其他组件的原始结果。
+            val widget = resolver.findClass(profile.coinWidgetClass)
+            val enabled = exact(
+                profile.coinGateOwner,
+                profile.coinGateMethod,
+                "boolean",
+                "com.dragon.read.component.biz.interfaces.NsReaderActivity",
+            )
+            hooks.install(
+                "reader-coin-entry",
+                enabled?.takeIf { it.declaringClass == widget?.superclass },
+                deoptimize = true,
+            ) { chain ->
+                if (widget?.isInstance(chain.thisObject) == true) false else chain.proceed()
+            }
+        }
+        if (flags.enabled(ModuleConfig.READER_REVIEW_PREVIEW)) {
+            hooks.replaceBooleanFalse(
+                "reader-review-guide",
+                exact(dispatcher, profile.reviewGuideMethod, "boolean", "String"),
+                deoptimize = true,
+            )
+            skipLine(
+                "reader-review-preview",
+                profile.reviewPreviewMethod,
+                profile.reviewPreviewType,
+                profile.dispatcherLineSuper,
+            )
+        }
+        if (flags.enabled(ModuleConfig.READER_URGE)) {
+            skipLine("reader-urge", profile.urgeMethod, profile.urgeType, profile.dispatcherLineSuper)
+        }
+        if (flags.enabled(ModuleConfig.READER_AUTHOR)) {
+            skipLine("reader-author", profile.authorMethod, profile.authorType, profile.dispatcherLineSuper)
+        }
+        if (flags.enabled(ModuleConfig.READER_PARAGRAPH)) {
+            hooks.install(
+                "reader-para-count",
+                exact(profile.paraCountOwner, profile.paraCountMethod, "int", profile.paraCountParam),
+                deoptimize = true,
+            ) { 0 }
+        }
+    }
+
+    private fun skipLine(id: String, name: String, lineType: String, expectedSuper: String) {
         val factory = exact(dispatcher, name, lineType, "String")?.takeIf {
-            it.returnType.superclass?.name == "yw6.b"
+            it.returnType.superclass?.name == expectedSuper
         }
         hooks.install(id, factory, deoptimize = true) { null }
     }
