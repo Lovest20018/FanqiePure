@@ -27,6 +27,8 @@ jobs:
         run: |
           bash gradlew :app:assembleRelease --no-daemon
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Run standalone unit tests (UTF-8)
+        run: python3 scripts/run_tests.py
 
   verify:
     runs-on: ubuntu-latest

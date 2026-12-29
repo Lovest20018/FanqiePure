@@ -197,7 +197,7 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
                     ItemSpec(
                         ModuleConfig.POP_SERIES_PREFERENCE,
                         "屏蔽短剧兴趣偏好弹窗",
-                        "拦截自动弹出的新用户兴趣选择，保留手动调整偏好的入口"
+                        "拦截自动弹出的新用户兴趣选择与同类卡片，保留手动调整偏好的入口"
                     ),
                 )
             )
@@ -262,14 +262,14 @@ class SettingsActivity : Activity(), ModuleSettingsApp.Observer {
             )
         )
 
-        addSectionHeader(content, "阅读器深度净化")
+        addSectionHeader(content, "阅读器深度净化（7.4.9.32）")
         content.addView(
             buildSwitchCard(
                 listOf(
                     ItemSpec(
                         ModuleConfig.READER_COIN_ENTRY,
                         "隐藏阅读器金币入口",
-                        "隐藏正文页的「登录领金币」和「赚金币」入口（7.4.9.32）"
+                        "隐藏正文页的「登录领金币」和「赚金币」入口"
                     ),
                     ItemSpec(
                         ModuleConfig.READER_GIFT,

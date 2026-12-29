@@ -181,13 +181,19 @@ class FanqieModule : XposedModule() {
         val purify = NonReadingPurifyHooks(manager, resolver, log, flags)
         purify.installAll()
 
-        // 章末、金币与书城频道的混淆方法仅核对过 7.4.9.32。
+        // 章末、金币、书城商城频道、羽毛按钮与短剧偏好状态仅核对过 7.4.9.32。
         if (versionCode == 74932L) {
             ReaderInteractionHooks(manager, resolver, flags).installAll()
             purify.installEditorFloatFilter()
+            purify.installSeriesPreferenceFilter()
             if (flags.enabled(ModuleConfig.UI_MALL_CHANNEL)) {
                 MallChannelFilter.install(manager, resolver, log)
             }
+        } else {
+            log.info(
+                "skip 7.4.9.32-only hooks on host versionCode=$versionCode " +
+                    "(reader interaction, editor float, mall channel, series preference state)"
+            )
         }
 
         // 仅过滤 VIP 推广界面

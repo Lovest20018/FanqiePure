@@ -74,6 +74,25 @@ class NonReadingPurifyHooks(
         }
     }
 
+    /**
+     * 7.4.9.32 短剧新用户兴趣偏好状态门控：与 PopProxy 的 `new_user_preference_dialog` 拦截配合，
+     * 避免被拦截后反复重试调度，同时覆盖信息流卡片形态（showType == 2），不影响手动修改偏好。
+     */
+    fun installSeriesPreferenceFilter() {
+        if (!flags.enabled(ModuleConfig.POP_SERIES_PREFERENCE)) return
+        val controller = resolver.findClass("zd5.j")
+        val hasModelField = runCatching {
+            controller?.getDeclaredField("b")?.let { field ->
+                java.lang.reflect.Modifier.isStatic(field.modifiers) &&
+                    field.type.name == "com.dragon.read.component.shortvideo.impl.userpreference.UserPreferenceModel"
+            } == true
+        }.getOrDefault(false)
+        val hasShown = if (controller != null && hasModelField) {
+            PurifyTargets.instanceMethod(controller, "b", java.lang.Boolean.TYPE)
+        } else null
+        hooks.replaceBooleanTrue("purify-series-preference-shown", hasShown, deoptimize = true)
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // 1. 底部导航栏精简（动态定位 BottomTabBarLayout 添加 Tab 入口 + 按枚举类型过滤）
     // ─────────────────────────────────────────────────────────────────────────
